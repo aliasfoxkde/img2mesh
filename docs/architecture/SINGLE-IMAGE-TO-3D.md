@@ -18,7 +18,7 @@ A model predicts a full 3D representation in one feed-forward or staged inferenc
 
 Proof plan:
 1. Establish native output quality using official TripoSR implementation.
-2. Reproduce preprocessing: foreground mask, crop/pad, framing and neutral-background composite.
+2. Reproduce the converter's documented preprocessing exactly: isolate the foreground into RGBA, crop to alpha bounds, pad to a square, frame the subject at roughly 85% of the square, resize to 512×512, and composite transparent pixels onto mid-grey. The community converter reports that a white background can be interpreted as a large planar surface and produce phantom geometry; the preprocessing contract is model-specific and must be stored in the adapter tests.
 3. Validate community ONNX export using ONNX Runtime Web/WebGPU.
 4. Compare INT8 weight-only and FP16 variants on output quality, device memory and latency.
 5. Place adapter behind an interface; keep domain schema model-independent.
