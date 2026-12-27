@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Documentation and FAQ
+    url: https://github.com/aliasfoxkde/img2mesh/tree/main/docs
+    about: Read product documentation and project status.
+  - name: Discussions
+    url: https://github.com/aliasfoxkde/img2mesh/discussions
+    about: Ask usage questions and discuss design.

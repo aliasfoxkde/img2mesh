@@ -1,0 +1,43 @@
+name: Feature request
+description: Propose a capability or workflow improvement
+title: "[Feature]: "
+labels: ["enhancement", "triage"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or user need
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behavior
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Capture and metadata
+        - SfM / MVS reconstruction
+        - Point clouds
+        - Meshes
+        - Gaussian splats
+        - Single-image 3D
+        - Drone / geospatial
+        - AI assistance
+        - Viewer / UI
+        - CLI / API / MCP
+        - Deployment / DevOps
+        - Documentation
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: Acceptance criteria
+      description: Include measurable behavior, formats, and failure handling.
+    validations:
+      required: false

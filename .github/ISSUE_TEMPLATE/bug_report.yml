@@ -1,0 +1,41 @@
+name: Bug report
+description: Report a reproducible defect
+title: "[Bug]: "
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: "Do not attach private images, GPS tracks, customer data or secrets. Anonymize logs and metadata."
+  - type: input
+    id: version
+    attributes:
+      label: img2mesh version or commit
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Browser/OS/backend
+      placeholder: "Browser version, OS, browser/native/remote"
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What happened?
+      description: Include expected and actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Anonymized diagnostics
+      description: Include stage ID, format, counts and error. Remove private paths/coordinates/identifiers.
+    validations:
+      required: false
