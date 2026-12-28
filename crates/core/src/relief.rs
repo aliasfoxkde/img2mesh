@@ -164,7 +164,7 @@ pub fn extrude_binary_mask(mask: &BinaryMask, depth: f32) -> Result<TriangleMesh
             // Add walls only along the foreground silhouette boundary.
             let has_left = x > 0 && mask.pixels[(y * width + (x - 1)) as usize];
             if !has_left {
-                    builder.quad(tl_top, tl_bottom, bl_bottom, bl_top);
+                builder.quad(tl_top, tl_bottom, bl_bottom, bl_top);
             }
 
             let has_right = x + 1 < width && mask.pixels[(y * width + (x + 1)) as usize];
