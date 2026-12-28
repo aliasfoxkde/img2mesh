@@ -10,11 +10,11 @@ Last updated: 2026-12-28
 - **Research:** candidate evaluated; no production dependency/integration decision.
 
 ## Current implementation branch
-
-`foundation/project-blueprint` — documentation plus the first executable workspace/application foundation. It is not a photogrammetry release.
+`main` - documentation, workspace foundation, project persistence, image ingestion, viewer adapter and reconstruction pipeline contract types. It is not a photogrammetry release.
 
 | Area | Status | Evidence / next step |
 |---|---|---|
+| Reconstruction pipeline | Implemented | Contract types, capture QA, SfM, dense reconstruction, mesh generation modules; Studio UI integration |
 | Product definition and requirements | Drafted | Product brief, requirements, user journeys and UX spec |
 | Architecture and ADRs | Drafted | Rust core/CSR boundary, three output types, AI inference, deployment and coordinate policies |
 | Lux3D research | Documented | `docs/research/LUX3D-TECHNICAL-REVIEW.md`; model contracts, canonical weights, quantization and parity lessons |
@@ -67,3 +67,12 @@ The deterministic relief tool displays a bounded Canvas2D projected mesh preview
 ## In-app documentation reader
 
 The CSR Docs screen now embeds 12 checked-in source documents at build time and renders Markdown locally, including tables, task lists and code blocks. Raw HTML Markdown events are treated as text before insertion. This makes the core product/architecture guides available without network access; the complete engineering documentation and Wiki source tree remain in the repository.
+
+### Reconstruction pipeline
+The reconstruction pipeline contract types are defined in the core crate with typed boundaries for capture QA, feature extraction, SfM, dense reconstruction, point cloud processing and mesh generation. Implementation modules include:
+- **Capture QA:** duplicate detection, blur detection, exposure analysis, camera grouping, overlap estimation and GPS validity checks.
+- **Sparse SfM:** feature extraction (Harris corners), feature matching, geometric verification, camera pose estimation and sparse landmark triangulation.
+- **Dense reconstruction:** per-image depth estimation, depth filtering, point cloud fusion and normal estimation.
+- **Mesh generation:** Poisson, ball pivoting and alpha shapes surface reconstruction methods with quality metrics.
+
+The Studio UI now includes a Reconstruction tab with controls to run the full pipeline or individual stages (capture QA, SfM). Results are displayed with status updates and summary statistics. All processing runs locally in the browser using WASM.

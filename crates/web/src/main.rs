@@ -391,6 +391,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (image_decode_status, set_image_decode_status) = signal("No images decoded".to_string());
     let (viewer_status, set_viewer_status) = signal("Viewer not initialized".to_string());
     let (viewer_initialized, set_viewer_initialized) = signal(false);
+    let (reconstruction_status, set_reconstruction_status) =
+        signal("Ready to run reconstruction".to_string());
+    let (reconstruction_qa_results, set_reconstruction_qa_results) =
+        signal(Vec::<img2mesh_core::reconstruction::CaptureQaResult>::new());
+    let (reconstruction_sfm_result, set_reconstruction_sfm_result) =
+        signal(None::<img2mesh_core::reconstruction::SfMResult>);
+    let (reconstruction_point_cloud, set_reconstruction_point_cloud) =
+        signal(None::<img2mesh_core::reconstruction::DensePointCloud>);
+    let (reconstruction_mesh, set_reconstruction_mesh) =
+        signal(None::<img2mesh_core::reconstruction::MeshGenerationResult>);
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -663,6 +673,277 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         }
     };
 
+    // Run full reconstruction pipeline
+    let on_run_reconstruction = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            set_reconstruction_status.set("Running reconstruction pipeline…".to_string());
+
+            // Get decoded images
+            let decoded = decoded_images.get();
+            if decoded.is_empty() {
+                set_reconstruction_status
+                    .set("No images decoded. Please select images first.".to_string());
+                return;
+            }
+
+            // Convert to image::DynamicImage for processing
+            let mut images = Vec::new();
+            for img in &decoded {
+                match image::load_from_memory(&img.original_bytes) {
+                    Ok(dynamic_img) => {
+                        images.push((img.content_hash.clone(), dynamic_img));
+                    }
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            // Step 1: Capture QA
+            set_reconstruction_status.set("Running capture QA…".to_string());
+            let qa_settings = img2mesh_core::reconstruction::CaptureQaSettings::default();
+            match img2mesh_core::capture_qa::analyze_captures(&images, &qa_settings) {
+                Ok(results) => {
+                    let result_count = results.len();
+                    set_reconstruction_qa_results.set(results);
+                    set_reconstruction_status.set(format!(
+                        "Capture QA complete: {} images analyzed",
+                        result_count
+                    ));
+                }
+                Err(e) => {
+                    set_reconstruction_status.set(format!("Capture QA failed: {}", e));
+                    return;
+                }
+            }
+
+            // Step 2: Feature extraction
+            set_reconstruction_status.set("Extracting features…".to_string());
+            let feature_settings =
+                img2mesh_core::reconstruction::FeatureExtractionSettings::default();
+            let mut features = Vec::new();
+            for (image_id, img) in &images {
+                match img2mesh_core::sfm::extract_features(image_id, img, &feature_settings) {
+                    Ok(feature_result) => features.push(feature_result),
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Feature extraction failed: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            // Step 3: Feature matching
+            set_reconstruction_status.set("Matching features…".to_string());
+            let mut matches = Vec::new();
+            for i in 0..features.len() {
+                for j in (i + 1)..features.len() {
+                    match img2mesh_core::sfm::match_features(&features[i], &features[j]) {
+                        Ok(match_result) => matches.push(match_result),
+                        Err(e) => {
+                            set_reconstruction_status
+                                .set(format!("Feature matching failed: {}", e));
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // Step 4: SfM
+            set_reconstruction_status.set("Running SfM…".to_string());
+            let sfm_settings = img2mesh_core::reconstruction::SfMSettings::default();
+            match img2mesh_core::sfm::run_sfm(&features, &matches, &sfm_settings) {
+                Ok(sfm_result) => {
+                    let registered_count = sfm_result.registered_image_count;
+                    set_reconstruction_sfm_result.set(Some(sfm_result));
+                    set_reconstruction_status.set(format!(
+                        "SfM complete: {} cameras registered",
+                        registered_count
+                    ));
+                }
+                Err(e) => {
+                    set_reconstruction_status.set(format!("SfM failed: {}", e));
+                    return;
+                }
+            }
+
+            // Step 5: Dense reconstruction
+            set_reconstruction_status.set("Running dense reconstruction…".to_string());
+            let dense_settings =
+                img2mesh_core::reconstruction::DenseReconstructionSettings::default();
+            let mut depth_maps = Vec::new();
+            for (image_id, img) in &images {
+                match img2mesh_core::dense_reconstruction::estimate_depth(
+                    image_id,
+                    img,
+                    &dense_settings,
+                ) {
+                    Ok(depth_map) => depth_maps.push(depth_map),
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Depth estimation failed: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            match img2mesh_core::dense_reconstruction::run_dense_reconstruction(
+                &depth_maps,
+                &dense_settings,
+            ) {
+                Ok(point_cloud) => {
+                    let point_count = point_cloud.positions.len();
+                    set_reconstruction_point_cloud.set(Some(point_cloud));
+                    set_reconstruction_status.set(format!(
+                        "Dense reconstruction complete: {} points",
+                        point_count
+                    ));
+                }
+                Err(e) => {
+                    set_reconstruction_status.set(format!("Dense reconstruction failed: {}", e));
+                    return;
+                }
+            }
+
+            // Step 6: Mesh generation
+            set_reconstruction_status.set("Generating mesh…".to_string());
+            let mesh_settings =
+                img2mesh_core::reconstruction::SurfaceReconstructionSettings::default();
+            if let Some(point_cloud) = reconstruction_point_cloud.get() {
+                match img2mesh_core::mesh_generation::generate_mesh(&point_cloud, &mesh_settings) {
+                    Ok(mesh) => {
+                        let vertex_count = mesh.vertices.len();
+                        let triangle_count = mesh.triangles.len();
+                        set_reconstruction_mesh.set(Some(mesh));
+                        set_reconstruction_status.set(format!(
+                            "Mesh generation complete: {} vertices, {} triangles",
+                            vertex_count, triangle_count
+                        ));
+                    }
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Mesh generation failed: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            set_reconstruction_status.set("Reconstruction pipeline complete!".to_string());
+        });
+    };
+
+    // Run capture QA only
+    let on_run_capture_qa = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            set_reconstruction_status.set("Running capture QA…".to_string());
+
+            let decoded = decoded_images.get();
+            if decoded.is_empty() {
+                set_reconstruction_status
+                    .set("No images decoded. Please select images first.".to_string());
+                return;
+            }
+
+            let mut images = Vec::new();
+            for img in &decoded {
+                match image::load_from_memory(&img.original_bytes) {
+                    Ok(dynamic_img) => {
+                        images.push((img.content_hash.clone(), dynamic_img));
+                    }
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            let qa_settings = img2mesh_core::reconstruction::CaptureQaSettings::default();
+            match img2mesh_core::capture_qa::analyze_captures(&images, &qa_settings) {
+                Ok(results) => {
+                    let result_count = results.len();
+                    set_reconstruction_qa_results.set(results);
+                    set_reconstruction_status.set(format!(
+                        "Capture QA complete: {} images analyzed",
+                        result_count
+                    ));
+                }
+                Err(e) => {
+                    set_reconstruction_status.set(format!("Capture QA failed: {}", e));
+                }
+            }
+        });
+    };
+
+    // Run SfM only
+    let on_run_sfm = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            set_reconstruction_status.set("Running SfM…".to_string());
+
+            let decoded = decoded_images.get();
+            if decoded.is_empty() {
+                set_reconstruction_status
+                    .set("No images decoded. Please select images first.".to_string());
+                return;
+            }
+
+            let mut images = Vec::new();
+            for img in &decoded {
+                match image::load_from_memory(&img.original_bytes) {
+                    Ok(dynamic_img) => {
+                        images.push((img.content_hash.clone(), dynamic_img));
+                    }
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            // Feature extraction
+            let feature_settings =
+                img2mesh_core::reconstruction::FeatureExtractionSettings::default();
+            let mut features = Vec::new();
+            for (image_id, img) in &images {
+                match img2mesh_core::sfm::extract_features(image_id, img, &feature_settings) {
+                    Ok(feature_result) => features.push(feature_result),
+                    Err(e) => {
+                        set_reconstruction_status.set(format!("Feature extraction failed: {}", e));
+                        return;
+                    }
+                }
+            }
+
+            // Feature matching
+            let mut matches = Vec::new();
+            for i in 0..features.len() {
+                for j in (i + 1)..features.len() {
+                    match img2mesh_core::sfm::match_features(&features[i], &features[j]) {
+                        Ok(match_result) => matches.push(match_result),
+                        Err(e) => {
+                            set_reconstruction_status
+                                .set(format!("Feature matching failed: {}", e));
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // SfM
+            let sfm_settings = img2mesh_core::reconstruction::SfMSettings::default();
+            match img2mesh_core::sfm::run_sfm(&features, &matches, &sfm_settings) {
+                Ok(sfm_result) => {
+                    let registered_count = sfm_result.registered_image_count;
+                    set_reconstruction_sfm_result.set(Some(sfm_result));
+                    set_reconstruction_status.set(format!(
+                        "SfM complete: {} cameras registered",
+                        registered_count
+                    ));
+                }
+                Err(e) => {
+                    set_reconstruction_status.set(format!("SfM failed: {}", e));
+                }
+            }
+        });
+    };
+
     // Load relief mesh into viewer
     let on_load_relief_to_viewer = move |_| {
         if let Some(mesh) = relief_mesh.get() {
@@ -773,6 +1054,51 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
                                 <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"IMPLEMENTED / 2.5D"</span></div>
                                 <div class="notice-box"><strong>"Reconstruction engines are not connected yet."</strong><span>"The deterministic relief tool is available in the separate Relief tab. SfM/MVS and generative inference remain planned."</span></div>
+                            </div>
+                        }.into_any()
+                    } else if workspace_tab.get() == "reconstruction" {
+                        view! {
+                            <div class="reconstruction-area">
+                                <div class="reconstruction-intro">
+                                    <div class="eyebrow">"MULTI-VIEW PHOTGRAMMETRY"</div>
+                                    <h2>"Reconstruction Pipeline"</h2>
+                                    <p>"Run the full reconstruction pipeline: capture QA, feature extraction, SfM, dense reconstruction and mesh generation. All processing runs locally in your browser."</p>
+                                </div>
+                                <div class="reconstruction-controls">
+                                    <button class="button button-primary" on:click=on_run_reconstruction.clone()>
+                                        "Run Reconstruction"
+                                    </button>
+                                    <button class="button button-secondary" on:click=on_run_capture_qa.clone()>
+                                        "Capture QA Only"
+                                    </button>
+                                    <button class="button button-secondary" on:click=on_run_sfm.clone()>
+                                        "SfM Only"
+                                    </button>
+                                </div>
+                                <div class="reconstruction-status">
+                                    <span>{move || reconstruction_status.get()}</span>
+                                </div>
+                                <div class="reconstruction-results">
+                                    <div class="result-card">
+                                        <h3>"Capture QA"</h3>
+                                        <div>{move || format!("{} images analyzed", reconstruction_qa_results.get().len())}</div>
+                                    </div>
+                                    <div class="result-card">
+                                        <h3>"SfM"</h3>
+                                        <div>{move || format!("{} cameras registered", reconstruction_sfm_result.get().map(|r| r.registered_image_count).unwrap_or(0))}</div>
+                                    </div>
+                                    <div class="result-card">
+                                        <h3>"Dense Cloud"</h3>
+                                        <div>{move || format!("{} points", reconstruction_point_cloud.get().map(|c| c.positions.len()).unwrap_or(0))}</div>
+                                    </div>
+                                    <div class="result-card">
+                                        <h3>"Mesh"</h3>
+                                        <div>{move || format!("{} vertices, {} triangles",
+                                            reconstruction_mesh.get().map(|m| m.vertices.len()).unwrap_or(0),
+                                            reconstruction_mesh.get().map(|m| m.triangles.len()).unwrap_or(0)
+                                        )}</div>
+                                    </div>
+                                </div>
                             </div>
                         }.into_any()
                     } else if workspace_tab.get() == "viewer" {

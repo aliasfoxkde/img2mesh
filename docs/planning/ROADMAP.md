@@ -27,7 +27,20 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Exit:** browser creates, persists and reopens a project, reads capture media locally and renders one fixture of each output representation on documented browser/device classes.
 
-## Phase 2 — Capture QA and project metadata
+## Phase 2 - Reconstruction pipeline
+**Completed:** Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display.
+
+**Progress:** IndexedDB persistence implemented with save/list/load/delete operations and Studio UI integration. OPFS asset storage implemented with content-hash keyed write/read/delete/list operations, quota inspection and Studio UI integration.
+
+**Completed:** JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens focal length, exposure, GPS, orientation) and provenance tracking.
+
+**Completed:** Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display.
+
+**Completed:** Reconstruction pipeline contract types and implementation modules: capture QA (duplicate detection, blur detection, exposure analysis, camera grouping, overlap estimation, GPS validity), sparse SfM (feature extraction, feature matching, geometric verification, camera pose estimation, sparse landmark triangulation), dense reconstruction (depth estimation, depth filtering, point cloud fusion, normal estimation) and mesh generation (Poisson, ball pivoting, alpha shapes with quality metrics). Studio UI integration with reconstruction controls and status display.
+
+**Next:** Complete responsive layout/docs/accessibility, errors, cancellation and resource indicators.
+
+## Phase 3 - Capture QA and project metadata
 
 - Per-image/camera metadata archive, normalized metadata and provenance.
 - Blur/exposure/duplicate detection; camera grouping and overlap/coverage diagnostics.

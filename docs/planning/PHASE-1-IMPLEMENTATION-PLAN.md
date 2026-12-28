@@ -34,7 +34,20 @@ This does **not** mean that selected files are decoded, persisted, rendered, rec
 - Derive heading, speed, camera footprint, GSD and blur/exposure hints only when inputs are sufficient; label estimates. **Planned:** Derived metadata estimation.
 - Support camera streams and per-frame telemetry joins without assuming filename patterns are universal. **Planned:** Camera stream grouping and telemetry joins.
 
-### 4. Viewer proof of concept — **Completed**
+### 4. Reconstruction pipeline
+**Completed:** Reconstruction pipeline contract types defined in core crate with typed boundaries for capture QA, feature extraction, SfM, dense reconstruction, point cloud processing and mesh generation.
+
+**Completed:** Capture QA module implemented with duplicate detection, blur detection, exposure analysis, camera grouping, overlap estimation and GPS validity checks.
+
+**Completed:** Sparse SfM module implemented with feature extraction (Harris corners), feature matching, geometric verification, camera pose estimation and sparse landmark triangulation.
+
+**Completed:** Dense reconstruction module implemented with per-image depth estimation, depth filtering, point cloud fusion and normal estimation.
+
+**Completed:** Mesh generation module implemented with Poisson, ball pivoting and alpha shapes surface reconstruction methods and quality metrics.
+
+**Completed:** Studio UI integration with Reconstruction tab, controls to run full pipeline or individual stages, status display and summary statistics.
+
+## 5. Viewer proof of concept — **Completed**
 
 - Add a typed Rust-to-JavaScript bridge with explicit asset lifecycle and events.
 - Implement mesh and point-cloud load/view first with tiny fixtures.
