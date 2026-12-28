@@ -298,7 +298,9 @@ pub enum ProjectValidationError {
     EmptyArtifactPath(String),
     #[error("artifact path is unsafe: {0}")]
     UnsafeArtifactPath(String),
-    #[error("artifact {artifact_id} declares kind {artifact_kind:?} but its details are for {details_kind:?}")]
+    #[error(
+        "artifact {artifact_id} declares kind {artifact_kind:?} but its details are for {details_kind:?}"
+    )]
     ArtifactDetailsKindMismatch {
         artifact_id: String,
         artifact_kind: ArtifactKind,
