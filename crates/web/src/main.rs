@@ -1,6 +1,6 @@
 use img2mesh_core::RuntimeCapabilities;
-use leptos::prelude::*;
 use js_sys::Array;
+use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
 
@@ -31,7 +31,11 @@ fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), St
 
     let context = canvas
         .get_context("2d")
-        .map_err(|error| error.as_string().unwrap_or_else(|| "Could not access 2D canvas".into()))?
+        .map_err(|error| {
+            error
+                .as_string()
+                .unwrap_or_else(|| "Could not access 2D canvas".into())
+        })?
         .ok_or_else(|| "2D canvas context is unavailable".to_string())?
         .dyn_into::<CanvasRenderingContext2d>()
         .map_err(|_| "Canvas returned an unexpected rendering context".to_string())?;
@@ -350,7 +354,9 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             Err(error) => {
                 set_relief_status.set(Some(format!(
                     "Could not create the OBJ download: {}",
-                    error.as_string().unwrap_or_else(|| "browser Blob error".into())
+                    error
+                        .as_string()
+                        .unwrap_or_else(|| "browser Blob error".into())
                 )));
                 return;
             }
@@ -360,7 +366,9 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             Err(error) => {
                 set_relief_status.set(Some(format!(
                     "Could not create the OBJ download URL: {}",
-                    error.as_string().unwrap_or_else(|| "browser URL error".into())
+                    error
+                        .as_string()
+                        .unwrap_or_else(|| "browser URL error".into())
                 )));
                 return;
             }

@@ -152,8 +152,14 @@ pub fn extrude_binary_mask(mask: &BinaryMask, depth: f32) -> Result<TriangleMesh
             // Top (+Z) and bottom (-Z) faces.
             builder.mesh.triangles.push([bl_top, br_top, tr_top]);
             builder.mesh.triangles.push([bl_top, tr_top, tl_top]);
-            builder.mesh.triangles.push([bl_bottom, tr_bottom, br_bottom]);
-            builder.mesh.triangles.push([bl_bottom, tl_bottom, tr_bottom]);
+            builder
+                .mesh
+                .triangles
+                .push([bl_bottom, tr_bottom, br_bottom]);
+            builder
+                .mesh
+                .triangles
+                .push([bl_bottom, tl_bottom, tr_bottom]);
 
             // Add walls only along the foreground silhouette boundary.
             let has_left = x > 0 && mask.pixels[(y * width + (x - 1)) as usize];
