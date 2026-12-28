@@ -1,58 +1,58 @@
 # Technology Options and Decision Gates
 
-This is an evaluation list, not dependency approval. Prototype before adding dependencies.
+This is an evaluation list, not dependency approval. Prototype before introducing substantial dependencies. Record exact versions, licenses and measured behavior in an ADR.
 
 ## Application and domain
 
 | Area | Candidate | Evaluation |
 |---|---|---|
-| UI | Leptos CSR + Trunk | Main direction; startup, routing, accessibility and WASM UX |
-| Schema | Serde + versioned project manifest | Migration, artifact references and backwards compatibility |
-| Math | nalgebra/faer/maintained Rust math crates | Native/WASM performance, precision, license |
-| Image processing | image/imageproc + targeted codecs | WASM size, EXIF/XMP, codecs, memory |
-| Parallelism | Web Workers; native Rayon | Cross-origin isolation needed for shared-memory WASM threads |
-| Storage | IndexedDB; OPFS where available | Quota, multi-GB streaming, cancellation, eviction/recovery |
-| Geospatial | PROJ/GDAL adapters and Rust geodesy/CRS candidates | WASM portability, CRS grid support, license and native cost |
+| UI | Leptos CSR + Trunk | Intended UI; startup, routing, a11y, WASM size |
+| Schema | Serde + versioned project manifest | Migrations, portable artifact references |
+| Storage | IndexedDB + OPFS | Quota, multi-GB streaming, recovery, eviction |
+| Image metadata | Rust EXIF/XMP libraries plus custom lossless archive | Preserve unknown tags, maker notes, XMP namespaces |
+| Parallelism | Web Workers; native Rayon | SharedArrayBuffer requires cross-origin isolation |
+| Math | nalgebra/faer/maintained Rust math candidates | Precision, WASM support, licensing |
+| Geospatial | PROJ/GDAL adapters and Rust geodesy candidates | CRS database/grid support, native/WASM build burden |
 
-## SfM/MVS
+## SfM and MVS
 
-- **COLMAP:** leading native adapter/reference. Prototype CLI interoperability, camera formats, license and build dependencies.
-- **OpenMVG/OpenMVS:** modular native alternative and architecture reference; review every component/license.
-- **AliceVision/Meshroom:** strong graph/workflow reference; assess MPL-2.0 obligations and bundled terms.
-- **Custom Rust SfM:** evaluate detector/descriptor and bundle-adjustment crates. A feature detector is not a complete SfM pipeline.
-- **Browser MVS:** investigate WebGPU/depth methods; experimental until validated on fixtures.
+- **COLMAP:** strong native reference for camera models, feature pipeline, geometric verification, incremental mapping, BA, depth maps, fusion and file formats. Prototype CLI interoperability before porting algorithms.
+- **OpenMVG/OpenMVS:** modular native alternatives and algorithm reference.
+- **AliceVision/Meshroom:** reconstruction graph and reproducible pipeline reference.
+- **Custom Rust/browser SfM:** evaluate features, robust matching and BA independently. Keep the first browser support envelope small and fixture-driven.
 
-## Viewer
+## 3D viewer
 
-- **PlayCanvas/SuperSplat:** candidate for Gaussian viewer/editing, PLY/SOG/SPZ and streamed LOD.
-- **Three.js:** mature mesh/point rendering; test WebGL2 and splat/WebGPU constraints.
-- **SplatTransform:** candidate format transform utility; pin and review source/API/license.
+- **Three.js:** first general mesh/point-cloud viewer candidate. Evaluate WebGPURenderer and its WebGL2 fallback, bundle size, large buffers and context recovery.
+- **VLAM (@voluma/vlam):** MIT-licensed Gaussian splat/3D scene loader candidate with worker loading and broad format support. Pin an exact version and review APIs, browser matrix and license before adoption.
+- **SuperSplat / PlayCanvas:** splat inspection/editing and format compatibility reference.
+- **Direct renderer:** only if existing packages fail explicit product requirements.
 
-Benchmark mesh, multi-million-point cloud and splat on same browser matrix with camera controls, selection, LOD and memory metrics.
+## Gaussian splat formats and workloads
+
+Prototype Gaussian PLY, SOG, SPZ, SPLAT, KSPLAT and potential glTF extension support with real round-trip fixtures. Preserve SH degree, covariance/scale, rotation, opacity, coordinate convention and compression metadata. Splat rendering is distinct from point rendering. Native/remote training is the initial optimization path; browser training is a separate experiment.
 
 ## Surface reconstruction
 
-Compare Poisson, ball pivoting and alpha shapes. Measure topology, completeness, surface deviation and performance; record normals/parameter requirements and failure cases.
+Compare Poisson, ball pivoting and alpha shapes. Measure topology, completeness, surface deviation, normal sensitivity and runtime. Keep cloud-to-mesh conversion explicit and reversible where possible.
 
-## Single-image 3D
+## Single-image 3D and AI
 
-- **TripoSR:** first browser proof candidate. Official code/model state MIT. Community ONNX export documents an INT8 triplane model around 485 MB plus 0.2 MB decoder, with WebGPU inference. Test preprocessing and output quality; upstream conversion is not yet trusted or bundled.
-- **Stable Fast 3D:** quality/texture comparison; Stability AI Community License imposes enterprise licensing for revenue above USD 1M annually. This is a distribution/commercial-policy consideration.
-- **TRELLIS.2:** advanced native/remote benchmark; 4B parameters, documented at least 24 GB NVIDIA GPU; project states MIT, dependencies separately licensed.
-- **Deterministic relief:** implement first as Rust geometry from user-confirmed mask. It is not a full-object inference substitute.
+- **TripoSR:** first browser ONNX/WebGPU prototype. A community INT8 conversion has been reported around 485 MB plus a small decoder. Confirm provenance, exact graph, model outputs, preprocessing and supported ONNX operators; don't bundle upfront.
+- **TripoSG:** higher-quality local/remote comparison with family-specific decoder and preprocessing.
+- **TRELLIS.2:** advanced native/remote candidate; high memory/compute and model-specific assets.
+- **Stable Fast 3D:** compare mesh/material quality and community-license restrictions before use.
+- **Deterministic relief:** implement early as pure geometry from user-confirmed mask; do not market as hidden-surface recovery.
+- **ONNX Runtime Web:** candidate browser runtime. Test WebGPU operators, WASM fallback, lazy cache and model file size.
 
-## Gaussian training
+## Native AI runtime
 
-gsplat/Nerfstudio are native GPU references and possible adapters. Browser optimization is a separate WebGPU research spike. Browser rendering does not prove browser training viability.
-
-## AI runtime
-
-Use ONNX Runtime Web for candidate browser inference; compare WebGPU and WASM providers. WebGPU supports only subsets of model operators; fallback may be incomplete/slow. Model weights must be lazy-loaded, version/hash checked, cached, licensed and size-disclosed. Segmenter can be user-provided mask first.
+Lux3D is a strong architecture reference for model contracts, canonical weight packages, checksums, model-specific quantization and parity. Evaluate Candle as a possible native adapter but do not inherit its CUDA-first assumptions or fork dependencies without a benchmark and maintenance justification.
 
 ## Geospatial
 
-Preserve raw EXIF/XMP; use explicit CRS/vertical datum. ODM's per-image geolocation format is a useful reference. Evaluate GeoTIFF/COG, LAS/LAZ, GCP/RTK/PPK only after coordinate/precision policy exists. Consumer GPS is not survey accuracy.
+Preserve raw EXIF/XMP; use explicit CRS and vertical datum. Drone telemetry should carry timestamp, source, accuracy, camera/body/optical conventions and correction history. Treat GPS/IMU as priors. Evaluate RTK/PPK/GCP, LAS/LAZ, GeoTIFF/COG and orthomosaic/DSM/DTM only after coordinate correctness is testable.
 
-## Dependency acceptance
+## Dependency acceptance gates
 
-Exact repo/version/license; transitive/bundled terms; native/WASM support; reproducible build; fixture correctness; runtime/memory/GPU/WASM size; security; model/data rights; adapter exit strategy.
+Exact version/revision and source; direct/transitive/bundled licenses; model/data rights; native/WASM support; reproducible build; vulnerability posture; fixture correctness; output parity; performance, memory and bundle size; exit strategy and update policy.

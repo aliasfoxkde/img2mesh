@@ -2,23 +2,47 @@
 
 Last updated: 2026-12-27
 
-| Area | Status | Evidence / next step |
-|---|---|---|
-| Product definition | Drafted | Brief and requirement baseline committed; review/approve |
-| Architecture | Drafted | Initial overview, pipeline, representations and ADRs; validate with prototypes |
-| Single-image research | In progress | TripoSR ONNX/WebGPU candidate found; independently reproduce and benchmark |
-| Drone/geospatial | Drafted | Metadata/telemetry/CRS policy established from internal reference review |
-| Rust workspace | Not started | No Cargo workspace/crates in foundation branch |
-| Browser app | Not started | No runnable Leptos application yet |
-| Reconstruction engine | Not started | No SfM/MVS/mesh/splat implementation yet |
-| CLI/API/MCP | Not started | Interfaces specified only |
-| Wiki | Source to be added | docs/wiki pages; publishing/sync still required |
-| CI | Docs workflow to be added | Rust CI once workspace exists |
-
 ## Status policy
 
-Implemented means code exists and tests pass. Validated means requirement acceptance, fixture quality, performance and platform evidence are recorded.
+- **Implemented:** code exists and the relevant automated tests pass.
+- **Validated:** acceptance criteria, output quality, supported environments and performance evidence are recorded.
+- **Planned:** documentation or scaffolding exists, but the user-facing capability is not operational.
+- **Research:** candidate evaluated; no production dependency/integration decision.
 
-## Current branch
+## Current implementation branch
 
-foundation/project-blueprint — planning/documentation foundation, not an application release.
+`foundation/project-blueprint` — documentation plus the first executable workspace/application foundation. It is not a photogrammetry release.
+
+| Area | Status | Evidence / next step |
+|---|---|---|
+| Product definition and requirements | Drafted | Product brief, requirements, user journeys and UX spec |
+| Architecture and ADRs | Drafted | Rust core/CSR boundary, three output types, AI inference, deployment and coordinate policies |
+| Lux3D research | Documented | `docs/research/LUX3D-TECHNICAL-REVIEW.md`; model contracts, canonical weights, quantization and parity lessons |
+| Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
+| Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
+| Core project contract | Starter implementation | Manifest schema v1, capture/artifact records, output kinds and path/reference validation |
+| CLI | Starter implementation | `capabilities`, `init`, `validate`; smoke-test automation pending |
+| HTTP API | Starter implementation | Loopback health and capability endpoints only |
+| MCP | Starter implementation | `capabilities` and `validate_project_manifest` stdio tools only |
+| Leptos CSR UI | Starter implementation | Landing, docs navigation, Studio shell and local file-selection name preview |
+| Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
+| Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
+| 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
+| Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
+| Point-cloud import/export | Planned | PLY/XYZ/PCD; LAS/LAZ with geospatial validation later |
+| Gaussian-splat import/export | Planned | Gaussian PLY, SOG, SPZ, SPLAT/KSPLAT and glTF evaluation |
+| Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
+| Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
+| Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
+| Single-image deterministic relief | Planned | Silhouette/mask extrusion and depth relief |
+| Single-image AI inference | Research | TripoSR ONNX/WebGPU first browser spike; TripoSG/TRELLIS.2 local/remote comparisons |
+| Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
+| API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
+| Wiki publication | Pending | Source pages under `docs/wiki/`; external Wiki pages still require synchronization |
+| CI | Added, pending run | Rust fmt/tests/clippy/native + WASM compile workflow |
+| GitHub Pages | Workflow added or planned | Repository Pages setting must be switched to GitHub Actions; deployment not yet claimed |
+| Release packaging | Planned | Platform matrix, lockfile, SBOM, checksums, license audit and reproducible builds |
+
+## Next milestone
+
+Complete Phase 1: make CI green, persist/reopen a project, decode and retain selected image assets, implement a typed browser viewer bridge, then render one GLB mesh, one PLY point cloud and one Gaussian-splat fixture through independent adapters.

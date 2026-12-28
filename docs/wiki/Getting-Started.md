@@ -2,14 +2,46 @@
 
 ## Current availability
 
-The repository is currently establishing architecture, requirements and roadmap. The app, reconstruction engine, CLI, HTTP API and MCP server are not implemented yet.
+The repository now includes a starter Rust workspace, Leptos CSR landing/Studio/docs shell, project-manifest CLI commands, a loopback capability API and MCP starter tools. The Studio can list selected file names, but does not yet decode or persist files. No photogrammetry engine, 3D renderer or AI model is connected.
+
+## Requirements
+
+- Stable Rust toolchain from `rust-toolchain.toml`.
+- `wasm32-unknown-unknown` target.
+- Trunk for local browser development.
+- Current browser with WebAssembly support.
+
+## Build
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo fmt --all -- --check
+cargo test --workspace --exclude img2mesh-web
+cargo check -p img2mesh-web --target wasm32-unknown-unknown
+```
+
+## Run the browser shell
+
+```bash
+cargo install trunk
+cd crates/web
+trunk serve
+```
+
+## Try the CLI
+
+```bash
+cargo run -p img2mesh-cli -- capabilities
+cargo run -p img2mesh-cli -- init --name "Sample project" --output project.img2mesh.json
+cargo run -p img2mesh-cli -- validate project.img2mesh.json
+```
 
 ## Planned multi-view workflow
 
-1. Create a project.
+1. Create and persist a project.
 2. Add overlapping photographs or selected video frames.
-3. Review capture quality and metadata.
-4. Choose point cloud, mesh and/or Gaussian-splat outputs.
+3. Review capture quality and raw/normalized metadata.
+4. Choose mesh, point-cloud and/or Gaussian-splat outputs.
 5. Select a supported execution mode.
 6. Run reconstruction and inspect each stage.
 7. Review output quality and export.
@@ -20,8 +52,4 @@ Add one image, choose deterministic relief or AI full-object generation, review/
 
 ## Execution modes
 
-Browser CSR/WASM for supported local tasks; native CLI/local service for larger jobs; optional remote worker after explicit data-transfer consent.
-
-## Requirements
-
-The baseline browser needs WebAssembly and WebGL2. WebGPU, shared-memory threads and specific codecs are optional and feature-detected. Exact minimum versions will be published after testing.
+Browser CSR/WASM for validated bounded tasks; native CLI/local service for larger jobs; optional remote workers after explicit data-transfer consent. WebGPU, shared-memory threads and codecs are capability-detected, not mandatory browser assumptions.

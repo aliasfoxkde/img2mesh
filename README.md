@@ -2,109 +2,158 @@
 
 **Free, open-source photogrammetry and 3D reconstruction in your browser.**
 
-img2mesh is a browser-first 3D reconstruction toolkit built around a reusable Rust foundation. It is designed to turn overlapping photographs into inspectable 3D assets with three first-class output families: **meshes, point clouds and 3D Gaussian splats**. A separate Image-to-3D workflow will infer a complete plausible object from one image.
+img2mesh is a browser-first toolkit for turning photographs into inspectable 3D assets. Its three primary outputs are **triangle meshes, point clouds and 3D Gaussian splats**. It also plans a separate **single-image-to-3D** workflow that uses learned shape priors to infer plausible unseen geometry — including the back, sides, top and bottom — from one image.
 
-> **Status: foundation / research phase.** This branch establishes product definition, architecture, research, roadmap, development guidance and Wiki source pages. The reconstruction engine and runnable application have not yet been implemented. Planned capabilities are not shipped features.
+> **Status: early implementation foundation.** This branch now contains a compiling-target workspace design, target-neutral project/artifact contracts, starter CLI/API/MCP interfaces and a Leptos CSR UI shell. It does not yet contain working photogrammetry, 3D rendering, model inference or geometry export. See the implementation tracker before relying on any planned feature.
 
-## Product direction
+## Product principles
 
-- Browser-first CSR: Rust + WebAssembly (WASM), Leptos CSR and static hosting.
-- Local-first: source media stays on-device unless the user explicitly chooses remote processing.
-- Three distinct output paths: mesh, point cloud and Gaussian splat, each with its own model, processing, viewer and export semantics.
-- Shared Rust foundation for browser, CLI, API and MCP interfaces.
-- Multiple execution profiles: browser WASM, native local binaries and optional remote CPU/GPU workers.
-- Optional AI with visible provenance; inferred geometry is never presented as measured reconstruction.
-- Professional workflow: capture QA, stage diagnostics, checkpoints, reproducible settings and open formats.
+- **Browser-first CSR:** Rust + WebAssembly and static hosting. No account or backend is required for the intended local workflow.
+- **Local by default:** source media is not uploaded unless the user explicitly selects a remote-processing operation.
+- **Three distinct 3D representations:** mesh, point-cloud and Gaussian-splat artifacts have separate schemas, renderers and format adapters.
+- **One shared Rust foundation:** domain contracts and use cases are reused by the browser, CLI, local API and MCP.
+- **Optional compute:** browser WASM for bounded workloads; native local binaries or remote workers for heavier jobs.
+- **Honest provenance:** measured multi-view reconstruction, single-image inference, generated content and manual edits remain distinguishable.
+- **Engineering evidence:** no feature is marked complete without acceptance tests, quality fixtures, performance/memory evidence and a license review.
 
-Not every advanced algorithm can run efficiently in every browser. GitHub Pages must work without cross-origin-isolated threads or WebGPU. Advanced MVS, single-image generation and Gaussian training may use optional local or remote compute.
+## Current implementation
 
-## Planned capabilities
-
-| Area | Direction |
+| Component | Current state |
 |---|---|
-| Capture intake | Images, folders, ZIPs, selected video frames, EXIF/XMP and optional flight telemetry |
-| Capture QA | Blur/exposure, duplicates, overlap/coverage, camera grouping, GPS/pose review |
-| Sparse reconstruction | Feature extraction/matching, geometric verification, camera calibration, SfM and bundle adjustment |
-| Dense reconstruction | MVS depth maps, filtering, fusion and dense point clouds |
-| Point clouds | Color, normals, confidence, georeferencing, filtering, cropping, downsampling, LOD and export |
-| Meshes | Surface reconstruction, topology diagnostics, cleanup, decimation, UVs, materials and texturing |
-| Gaussian splats | Camera-pose-conditioned optimization, rendering, culling, cleanup, compression and export |
-| Single-image 3D | Deterministic silhouette extrusion/relief, optional AI image-to-mesh, future multi-view generation |
-| Drone/geospatial | Flight metadata, RTK/GCP pose priors, CRS, georeferenced outputs, later orthomosaic/terrain |
-| AI assistance | Segmentation, masks, image diagnostics, semantic labeling and proposed repairs |
-| Delivery | Browser CSR, CLI, optional HTTP API, MCP server, local compute and remote workers |
+| Rust workspace | Starter workspace with core, web, CLI, server and MCP packages |
+| Core domain | Versioned project manifest, capture/artifact records, three output kinds and validation |
+| CLI | `capabilities`, `init` and `validate` commands |
+| HTTP API | Loopback-only health and runtime-capability endpoints |
+| MCP | Capability discovery and project-manifest validation tools over stdio |
+| Browser UI | Leptos CSR landing page, docs navigation, Studio shell and file-selection previews |
+| Persistent projects | Not implemented |
+| Image decoding / EXIF / XMP | Not implemented |
+| 3D import / renderer / editing | Not implemented |
+| SfM / MVS / surface reconstruction | Not implemented |
+| Single-image AI inference | Research only; not integrated |
+| Gaussian splat optimization/training | Research only; not integrated |
 
-See [Product Requirements](docs/product/REQUIREMENTS.md).
+The Studio file inputs currently list selected filenames only. They do not read, transmit, persist or reconstruct the selected files.
 
-## Three first-class 3D outputs
+## Three first-class outputs
 
-- **Meshes:** vertices, faces, normals, optional UVs/materials/textures. Planned interchange: GLB/glTF, OBJ/MTL, PLY and STL.
-- **Point clouds:** unstructured 3D samples with optional color, normals, confidence and provenance. PLY is the first target; PCD and LAS/LAZ are candidates.
-- **Gaussian splats:** oriented anisotropic Gaussian primitives with opacity, appearance and optional spherical harmonics. Gaussian PLY is the initial interchange baseline; SOG, SPZ and glTF Gaussian-splat extension support are evaluated separately.
+| Representation | Data model | Initial interchange targets |
+|---|---|---|
+| **Meshes** | Vertices, indexed faces, normals, UVs, materials and textures | GLB/glTF, OBJ/MTL, PLY, STL |
+| **Point clouds** | XYZ samples with optional RGB, normals, confidence, classes and CRS | PLY, XYZ, PCD; LAS/LAZ after geospatial support |
+| **Gaussian splats** | Mean, anisotropic scale/covariance, orientation, opacity, color and optional spherical harmonics | Gaussian PLY, SOG, SPZ, SPLAT/KSPLAT and evaluated glTF support |
 
-They share source images, camera calibration, transforms and provenance, but are not interchangeable. A point cloud is a valid deliverable; a mesh is not merely a point-cloud display mode; a Gaussian splat is not a mesh.
+These formats are not interchangeable. A point cloud is a valid output, a mesh has explicit surface topology, and a Gaussian-splat scene represents view-dependent radiance. Conversion must be explicit and disclose data loss.
 
 ## Single-image to 3D
 
-A separate Image-to-3D workflow accepts one image and aims to produce a complete object, including plausible unseen sides, back, top and bottom. It offers:
-1. **Deterministic 2.5D:** mask-based silhouette extrusion and relief. Useful without AI, but not a reconstruction of hidden surfaces.
-2. **On-device generative 3D:** optional lazy-loaded model, initially evaluate TripoSR exported to ONNX with ONNX Runtime Web/WebGPU.
-3. **Higher-quality local/remote generation:** optional adapters for larger models, with explicit resource and data-transfer disclosure.
+A single image cannot uniquely determine hidden geometry. The Image-to-3D workflow is intended to synthesize plausible missing surfaces using learned priors, rather than pretending those surfaces were measured.
 
-A single image does not uniquely determine hidden geometry. The model uses learned shape priors to synthesize plausible completion. Users may supply category, prompt, mask, symmetry hint or reference images to constrain inference. The generated hidden surfaces are marked as inferred. See [Single-Image to 3D](docs/architecture/SINGLE-IMAGE-TO-3D.md).
+Planned modes:
 
-## Drone and geospatial support
+1. **Deterministic relief:** mask-based extrusion and depth relief. Runs without a generative model, but is not full hidden-surface reconstruction.
+2. **On-device generative inference:** optional, lazy-loaded model; TripoSR ONNX/WebGPU is the first browser proof candidate.
+3. **Higher-quality local or remote models:** adapters for larger models such as TripoSG or TRELLIS.2, selected according to device resources and license terms.
 
-An optional capture metadata layer preserves GPS and accuracy, altitude and vertical datum, capture timestamps, camera make/model/serial, focal length, gimbal/IMU orientation, camera streams, RTK/PPK fixes and GCPs. These values are pose priors and geospatial references with explicit source/accuracy—not unquestioned ground truth.
+Generated artifacts will record the model/package hash, runtime, seed/settings and inference provenance. The UI should label the result as inferred and let users provide category, prompt, mask, symmetry and reference-image hints.
 
-The plan draws on patterns from the owner's private [Drone-Flight-Data-Processing](https://github.com/aliasfoxkde/Drone-Flight-Data-Processing) repository: EXIF/XMP retention, frame telemetry, image-to-position joins, QA, camera-stream separation, resource-aware processing and geospatial validation. No code, credentials, datasets or vendor integrations are copied. See [Drone/Geospatial](docs/architecture/GEOREFERENCING.md).
+See [Single-Image to 3D](docs/architecture/SINGLE-IMAGE-TO-3D.md) and [AI model runtime](docs/architecture/AI-MODEL-RUNTIME.md).
 
-## Architecture and deployment
+## Quick start
 
-The intended architecture is a Rust workspace with dependency-light domain/core, target-specific reconstruction adapters, Leptos CSR UI and separate native binaries.
+### Requirements
 
-- **GitHub Pages:** canonical static CSR app; no SSR, server APIs or threaded WASM dependency.
-- **Cloudflare Pages:** optional static deployment with response headers and cross-origin isolation where all resources comply.
-- **Vercel or similar:** optional SSR for marketing/docs if discoverability justifies it; editor remains CSR.
-- **Native local runtime:** CLI and optional loopback HTTP service for larger jobs and local acceleration.
-- **Remote compute:** opt-in API and queued CPU/GPU workers.
+- Rust stable toolchain (see `rust-toolchain.toml`).
+- `wasm32-unknown-unknown` target for the browser app.
+- Trunk for the CSR development server/build.
+- Git and a current browser for the UI.
 
-Empty, non-compiling placeholder crates are intentionally not added during this documentation-only foundation phase.
+### Build the workspace
 
-## Documentation
+```bash
+rustup show
+rustup target add wasm32-unknown-unknown
+cargo fmt --all -- --check
+cargo test --workspace --exclude img2mesh-web
+cargo check -p img2mesh-web --target wasm32-unknown-unknown
+cargo build --workspace
+```
 
-- [Documentation index](docs/README.md)
-- [Product brief](docs/product/PRODUCT-BRIEF.md)
-- [Requirements](docs/product/REQUIREMENTS.md)
-- [User journeys](docs/product/USER-JOURNEYS.md)
-- [UX/UI specification](docs/product/UX-UI-SPEC.md)
+### Run the browser app
+
+```bash
+cargo install trunk
+cd crates/web
+trunk serve
+```
+
+Open the local URL printed by Trunk. The current application is a UI foundation; photogrammetry and 3D viewing are not yet connected.
+
+### CLI
+
+```bash
+# Print implemented and planned runtime capabilities.
+cargo run -p img2mesh-cli -- capabilities
+
+# Create a project manifest.
+cargo run -p img2mesh-cli -- init --name "My first capture" --output project.img2mesh.json
+
+# Validate a manifest.
+cargo run -p img2mesh-cli -- validate project.img2mesh.json
+```
+
+### Optional local HTTP API
+
+```bash
+cargo run -p img2mesh-server
+curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:8787/api/v1/capabilities
+```
+
+The starter server binds to loopback only. It is not a public production API and does not yet process reconstruction jobs.
+
+### MCP
+
+```bash
+cargo run -p img2mesh-mcp
+```
+
+Configure the binary as an MCP stdio server in your MCP client. The current tools expose capability discovery and project-manifest validation only.
+
+## Architecture
+
 - [Architecture overview](docs/architecture/OVERVIEW.md)
 - [Reconstruction pipeline](docs/architecture/RECONSTRUCTION-PIPELINE.md)
 - [Output representations](docs/architecture/OUTPUT-REPRESENTATIONS.md)
-- [Single-image to 3D](docs/architecture/SINGLE-IMAGE-TO-3D.md)
-- [Drone/geospatial integration](docs/architecture/GEOREFERENCING.md)
+- [Viewer integration](docs/architecture/VIEWER-INTEGRATION.md)
+- [AI model runtime and packaging](docs/architecture/AI-MODEL-RUNTIME.md)
+- [Single-image-to-3D](docs/architecture/SINGLE-IMAGE-TO-3D.md)
+- [Geospatial and drone capture](docs/architecture/GEOREFERENCING.md)
+- [Runtime/deployment](docs/architecture/RUNTIME-DEPLOYMENT.md)
+
+The workspace starts deliberately small. Additional algorithm crates should be split only when target-specific dependencies, testing or ownership justify it; do not create dozens of empty crates up front.
+
+## Research references
+
+- [Lux3D technical review](docs/research/LUX3D-TECHNICAL-REVIEW.md) — model contracts, canonical weight packages, precision parity, GPU capability and geometry pipeline lessons.
 - [Research summary](docs/research/RESEARCH-SUMMARY.md)
-- [Technology evaluation](docs/research/TECHNOLOGY-OPTIONS.md)
+- [Technology options](docs/research/TECHNOLOGY-OPTIONS.md)
+- [Research references](docs/research/REFERENCES.md)
+
+The private [Drone-Flight-Data-Processing](https://github.com/aliasfoxkde/Drone-Flight-Data-Processing) project informed the optional drone/geospatial design: raw EXIF/XMP retention, frame telemetry joins, camera-stream grouping, QA and explicit coordinate/accuracy metadata. No code, credentials or datasets are copied.
+
+## Development, CI and deployment
+
+- [Getting started](docs/development/GETTING-STARTED.md)
+- [Local setup](docs/development/LOCAL-SETUP.md)
+- [Build and deploy](docs/development/BUILD-AND-DEPLOY.md)
+- [CLI, API and MCP](docs/development/CLI-API-MCP.md)
+- [Implementation tracker](docs/planning/IMPLEMENTATION-TRACKER.md)
 - [Roadmap](docs/planning/ROADMAP.md)
 - [Agent handoff](docs/planning/AGENT-HANDOFF.md)
-- [Wiki sources](docs/wiki/README.md)
 
-Repository docs are the source of truth. Wiki pages are user-facing mirrors.
-
-## First implementation sequence
-
-1. Confirm project/data contracts, output representations, coordinate policy and ADRs.
-2. Build a minimal compilable Rust workspace and Leptos CSR shell.
-3. Implement marketing/docs, responsive workspace and multi-representation viewer spike.
-4. Establish project lifecycle, storage, safe media intake, metadata and import/export contracts.
-5. Prove bounded browser SfM on versioned fixtures.
-6. Add dense cloud reconstruction and a validated mesh path.
-7. Prototype deterministic relief, then TripoSR browser ONNX inference.
-8. Add Gaussian-splat import/view/export and native/remote optimization.
-9. Add CLI, API, MCP, AI, release automation and hardening.
-
-No feature is complete without acceptance tests, benchmark evidence, license review, updated docs and stated limitations.
+GitHub Pages is the canonical static CSR target. Pages deployment requires the repository's Pages source to be configured as **GitHub Actions**. Cloudflare Pages can serve the same static output and optionally add COOP/COEP headers for cross-origin isolation where all loaded resources are compatible. Vercel/SSR is optional for public marketing/docs routes; reconstruction remains a client/native/worker job, not an SSR request.
 
 ## License
 
-The project is intended to use MIT for original code/docs. Third-party code, model weights, sample datasets, fonts and assets retain their own licenses and attribution obligations.
+Original img2mesh code and documentation are intended to use MIT. Third-party packages, models, weights, codecs, assets and sample datasets retain their own terms. See [LICENSE](LICENSE) and the per-model/dependency inventory before redistribution.

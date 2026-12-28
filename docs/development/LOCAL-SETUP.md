@@ -1,26 +1,50 @@
 # Local Development Setup
 
-## Planned prerequisites
+## Prerequisites
 
 - Git.
-- Stable Rust toolchain and Cargo.
-- wasm32-unknown-unknown target.
+- Stable Rust toolchain and Cargo as defined by `rust-toolchain.toml`.
+- `rustfmt` and `clippy` components.
+- `wasm32-unknown-unknown` target.
 - Trunk for Leptos CSR build/serve.
-- Current Chromium/Firefox/WebKit browser for compatibility tests.
-- Node.js only if a selected viewer/tooling dependency requires it; do not add Node as a runtime requirement without reason.
+- Current Chromium/Firefox/WebKit browser for compatibility testing.
+- Node.js is not a runtime requirement for the current Rust application.
 
-## Native matrix
+Install the web target:
 
-Initially validate Linux x86_64 and Windows x86_64 CLI smoke tests, then macOS once dependencies/build agents are proven. Portable Rust code does not itself prove a supported release build.
+```bash
+rustup show
+rustup target add wasm32-unknown-unknown
+cargo install trunk
+```
 
-## Local data
+## Common commands
 
-Use small redistributable fixture capture sets. Keep private drone captures, API tokens, customer data and raw images outside the repo. Store experiments in ignored local data directories.
+```bash
+cargo fmt --all -- --check
+cargo test --workspace --exclude img2mesh-web
+cargo clippy --workspace --exclude img2mesh-web --all-targets -- -D warnings
+cargo check -p img2mesh-web --target wasm32-unknown-unknown
+cargo build --workspace
+```
+
+## Run locally
+
+```bash
+cd crates/web
+trunk serve
+```
+
+Native interfaces can be run from the repository root with `cargo run -p img2mesh-cli`, `cargo run -p img2mesh-server` or `cargo run -p img2mesh-mcp`.
+
+## Data and privacy
+
+Use small redistributable fixtures. Keep private drone captures, customer images, API tokens and local model weights outside the repository. The current browser selection UI only displays file names; future media access must remain local unless the user explicitly approves remote processing.
 
 ## GPU
 
-GPU SDKs/drivers are optional for core development. Document exact backend toolchains only after adoption. CPU-only path remains testable.
+GPU SDKs and drivers are optional for core development. Do not install or require CUDA, Vulkan or WebGPU tooling unless a selected backend adapter needs it. CPU-only core and manifest tests must remain runnable.
 
-## Bootstrap script target
+## Local data directories
 
-A future bootstrap script validates Rust, WASM target, Trunk, format/lint tools, env vars and optional GPU prerequisites without silently modifying the system.
+Future experiments should use ignored directories such as `.local/`, `.img2mesh/`, `models/` or `samples/private/`. Do not commit raw captures or model weights.

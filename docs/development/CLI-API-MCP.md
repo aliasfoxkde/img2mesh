@@ -1,30 +1,47 @@
-# CLI, HTTP API and MCP Design
+# CLI, HTTP API and MCP
 
-These interfaces are planned, not implemented. They share project schema and application use cases.
+These interfaces currently expose starter project/capability operations. Reconstruction commands, durable jobs and artifact endpoints are planned.
 
 ## CLI
 
-Candidate commands:
-- img2mesh project create|inspect|validate|migrate
-- img2mesh images inspect|metadata|qa
-- img2mesh reconstruct with outputs/backend/resource profile
-- img2mesh job status|cancel|resume
-- img2mesh cloud inspect|filter|export
-- img2mesh mesh inspect|clean|decimate|export
-- img2mesh splat inspect|convert|export
-- img2mesh image3d generate|inspect
-- img2mesh georef inspect|validate
+Package and binary: `img2mesh-cli` / `img2mesh`.
 
-Provide stable exit codes, structured JSON progress, explicit paths, predictable overwrite policy, no implicit network access, and useful dry-run/config inspection.
+Current commands:
+
+```bash
+img2mesh capabilities
+img2mesh init --name "Project name" --output project.img2mesh.json
+img2mesh validate project.img2mesh.json
+```
+
+Future commands should cover project migration, capture inspection/QA, reconstruction, job status/cancel/resume, cloud/mesh/splat operations, image-to-3D and export. Preserve stable exit codes, structured progress, explicit overwrite behavior, bounded memory and no implicit network use.
 
 ## HTTP API
 
-Versioned project/job endpoints: project create/inspect/upload/download; job submit/status/events/cancel/resume; artifact metadata/download; backend capabilities; health/readiness. Use bounded uploads, auth, idempotency, retention and progress streaming. Heavy tasks go to durable workers.
+Package and binary: `img2mesh-server`.
+
+Current endpoints:
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Health response |
+| GET | `/api/v1/capabilities` | Runtime capabilities |
+| GET | `/` | Service identity/status |
+
+The starter server binds to `127.0.0.1:8787` only. It is not intended for public exposure.
+
+Future API: versioned project and artifact endpoints, job submit/status/events/cancel/resume, resource limits, authentication, idempotency, retention and durable worker dispatch. Heavy compute must not rely on a single long-running HTTP request.
 
 ## MCP
 
-Expose narrow tools for project inspection, capture QA, job submission/status, artifact summaries and export. Require explicit allowed project roots, canonical path checks, input limits, budgets and consent for remote transfer. Do not expose arbitrary shell execution or unbounded file reads.
+Package and binary: `img2mesh-mcp`; transport: stdio using the official Rust `rmcp` SDK.
 
-## Configuration
+Current tools:
+- `capabilities`: implemented and planned runtime capability list.
+- `validate_project_manifest`: validates a JSON project manifest supplied by the MCP caller.
 
-Separate public browser settings, local config and server secrets. Never expose AI provider credentials in CSR. Document env names, defaults, precedence and redaction.
+Future tools may expose project inspection, capture QA, safe job submission/status, artifact summaries and export. Require an explicit allowed project root, canonical path checks, bounded input sizes, resource budgets and user consent for remote data transfer. Do not expose arbitrary shell execution or unrestricted filesystem access.
+
+## Configuration and secrets
+
+Separate public browser settings, native/local config and server-side secrets. Never put inference-provider credentials in CSR bundles. Document env names, defaults, precedence and redaction when provider adapters are implemented.

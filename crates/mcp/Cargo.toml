@@ -1,0 +1,21 @@
+[package]
+name = "img2mesh-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "MCP stdio interface for img2mesh."
+
+[[bin]]
+name = "img2mesh-mcp"
+path = "src/main.rs"
+
+[dependencies]
+img2mesh-core.workspace = true
+anyhow.workspace = true
+rmcp.workspace = true
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

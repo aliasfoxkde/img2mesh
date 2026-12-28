@@ -1,0 +1,275 @@
+use img2mesh_core::RuntimeCapabilities;
+use leptos::prelude::*;
+use wasm_bindgen::JsCast;
+use web_sys::{Event, HtmlInputElement};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page { Home, Studio, Docs }
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(App);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    eprintln!("img2mesh-web is a browser application; build for wasm32-unknown-unknown.");
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let (page, set_page) = signal(Page::Home);
+    view! {
+        <div class="app-root">
+            <header class="topbar">
+                <button class="brand" on:click=move |_| set_page.set(Page::Home) aria-label="img2mesh home">
+                    <span class="brand-mark"><span></span><span></span><span></span></span>
+                    <span class="brand-name">"img2mesh"</span><span class="brand-version">"OPEN 3D"</span>
+                </button>
+                <nav class="top-nav" aria-label="Main navigation">
+                    <button class:active=move || page.get() == Page::Home on:click=move |_| set_page.set(Page::Home)>"Overview"</button>
+                    <button class:active=move || page.get() == Page::Docs on:click=move |_| set_page.set(Page::Docs)>"Documentation"</button>
+                    <button class:active=move || page.get() == Page::Studio on:click=move |_| set_page.set(Page::Studio)>"Studio"</button>
+                </nav>
+                <div class="top-actions">
+                    <a class="text-link" href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer">"GitHub ↗"</a>
+                    <button class="button button-small button-primary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button>
+                </div>
+            </header>
+            <main class="page-content">
+                {move || match page.get() {
+                    Page::Home => view! { <Landing set_page=set_page /> }.into_any(),
+                    Page::Studio => view! { <Studio set_page=set_page /> }.into_any(),
+                    Page::Docs => view! { <Documentation set_page=set_page /> }.into_any(),
+                }}
+            </main>
+            <footer class="site-footer">
+                <span>"img2mesh · Free and open source"</span>
+                <span>"Browser-first. Local by default. Built with Rust."</span>
+            </footer>
+        </div>
+    }
+}
+
+#[component]
+fn Landing(set_page: WriteSignal<Page>) -> impl IntoView {
+    let output_count = RuntimeCapabilities::current().output_kinds.len();
+    view! {
+        <section class="hero-section">
+            <div class="hero-copy">
+                <div class="eyebrow"><span class="status-dot"></span>"OPEN-SOURCE 3D RECONSTRUCTION"</div>
+                <h1>"From photographs to "<span class="gradient-text">"3D worlds."</span></h1>
+                <p class="hero-description">"A browser-first photogrammetry toolkit for building, inspecting and exporting real 3D assets. Powered by Rust and WebAssembly, with optional local and AI compute."</p>
+                <div class="hero-actions">
+                    <button class="button button-primary button-large" on:click=move |_| set_page.set(Page::Studio)>"Open the studio ↗"</button>
+                    <button class="button button-secondary button-large" on:click=move |_| set_page.set(Page::Docs)>"Explore documentation"</button>
+                </div>
+                <div class="hero-notes">
+                    <span><i class="mini-check"></i>"Free and open source"</span>
+                    <span><i class="mini-check"></i>"Local-first workflow"</span>
+                    <span><i class="mini-check"></i>"Rust + WebAssembly"</span>
+                </div>
+            </div>
+            <div class="hero-visual" aria-label="Abstract 3D reconstruction preview">
+                <div class="visual-glow"></div>
+                <div class="visual-topline"><span>"RECONSTRUCTION VIEWPORT"</span><span class="live-indicator">"● PREVIEW"</span></div>
+                <div class="visual-grid">
+                    <div class="axis axis-x"></div><div class="axis axis-y"></div><div class="axis axis-z"></div>
+                    <div class="mesh-object">
+                        <div class="mesh-face face-front"></div><div class="mesh-face face-side"></div><div class="mesh-face face-top"></div>
+                        <div class="mesh-wire wire-one"></div><div class="mesh-wire wire-two"></div><div class="mesh-wire wire-three"></div>
+                        <div class="mesh-node node-a"></div><div class="mesh-node node-b"></div><div class="mesh-node node-c"></div>
+                    </div>
+                </div>
+                <div class="visual-bottomline"><span>"MESH · POINT CLOUD · GAUSSIAN SPLAT"</span><span>"01 / 03"</span></div>
+            </div>
+        </section>
+
+        <section class="section-block">
+            <div class="section-heading">
+                <div><div class="eyebrow">"ONE WORKSPACE · THREE REPRESENTATIONS"</div><h2>"Choose the shape of your data."</h2></div>
+                <p>"Different reconstruction results need different structures, tools and viewers. img2mesh treats each as a first-class output."</p>
+            </div>
+            <div class="output-grid">
+                <article class="output-card">
+                    <div class="output-icon icon-mesh"><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"01 / SURFACE"</div><h3>"3D Meshes"</h3>
+                    <p>"Connected vertices and faces for editable objects, surface reconstruction, materials and 3D printing."</p>
+                    <div class="format-tags"><span>"GLB / glTF"</span><span>"OBJ"</span><span>"PLY"</span><span>"STL"</span></div>
+                </article>
+                <article class="output-card">
+                    <div class="output-icon icon-cloud"><span></span><span></span><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"02 / SAMPLES"</div><h3>"Point Clouds"</h3>
+                    <p>"Unstructured 3D samples with optional color, normals, confidence, classification and geospatial coordinates."</p>
+                    <div class="format-tags"><span>"PLY"</span><span>"PCD"</span><span>"LAS / LAZ"</span><span>"XYZ"</span></div>
+                </article>
+                <article class="output-card">
+                    <div class="output-icon icon-splat"><span></span><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"03 / RADIANCE"</div><h3>"Gaussian Splats"</h3>
+                    <p>"View-dependent radiance scenes built from oriented 3D Gaussians, opacity, color and spherical harmonics."</p>
+                    <div class="format-tags"><span>"PLY"</span><span>"SOG"</span><span>"SPZ"</span><span>"glTF"</span></div>
+                </article>
+            </div>
+        </section>
+
+        <section class="feature-band">
+            <div class="feature-band-copy">
+                <div class="eyebrow">"ONE IMAGE. A COMPLETE OBJECT."</div><h2>"Go beyond the pixels."</h2>
+                <p>"The Image-to-3D workflow is designed to infer plausible hidden geometry — the back, sides, top and bottom — from a single photograph. Deterministic relief remains available without AI; generative inference is optional and clearly marked."</p>
+                <button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"How Image-to-3D works"</button>
+            </div>
+            <div class="inference-steps">
+                <div class="inference-step"><span class="step-number">"01"</span><div><b>"Observe"</b><small>"Input image, mask and metadata"</small></div><span class="step-state">"SOURCE"</span></div>
+                <div class="inference-step"><span class="step-number">"02"</span><div><b>"Infer"</b><small>"Predict unseen surfaces and shape"</small></div><span class="step-state">"AI / LOCAL"</span></div>
+                <div class="inference-step"><span class="step-number">"03"</span><div><b>"Inspect"</b><small>"Review geometry and provenance"</small></div><span class="step-state">"EDIT"</span></div>
+                <div class="inference-step"><span class="step-number">"04"</span><div><b>"Export"</b><small>"Mesh and downstream artifacts"</small></div><span class="step-state">"3D"</span></div>
+            </div>
+        </section>
+
+        <section class="section-block compact-section">
+            <div class="section-heading">
+                <div><div class="eyebrow">"BUILT FOR A MODULAR WORKFLOW"</div><h2>"Compute where it makes sense."</h2></div>
+                <p>"The interface stays useful without a server. Demanding stages can opt into local binaries or remote workers when users choose."</p>
+            </div>
+            <div class="runtime-grid">
+                <div><strong>"Browser"</strong><span>"CSR · WASM · Web Workers"</span><p>"Capture intake, metadata, projects, previews and bounded reconstruction."</p></div>
+                <div><strong>"Local"</strong><span>"Rust · CLI · GPU"</span><p>"Large datasets, native acceleration, reproducible batch jobs and offline workflows."</p></div>
+                <div><strong>"Remote"</strong><span>"Optional API · Workers"</span><p>"Heavy MVS and high-end inference with explicit transfer, consent and retention."</p></div>
+            </div>
+        </section>
+
+        <section class="final-cta">
+            <div><div class="eyebrow">"START WITH YOUR CAPTURE"</div><h2>"Your images. Your models. Your machine."</h2><p>"Create a local project and explore the application foundation."</p></div>
+            <button class="button button-primary button-large" on:click=move |_| set_page.set(Page::Studio)>"Launch Studio ↗"</button>
+        </section>
+        <p class="implementation-note">{format!("The runtime contract declares {output_count} distinct output families. This is a UI foundation; reconstruction algorithms and live 3D rendering are not yet connected.")}</p>
+    }
+}
+
+#[component]
+fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
+    let (project_name, set_project_name) = signal("Untitled capture".to_string());
+    let (capture_names, set_capture_names) = signal(Vec::<String>::new());
+    let (model_names, set_model_names) = signal(Vec::<String>::new());
+    let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
+
+    let on_captures_changed = move |event: Event| {
+        let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) else { return; };
+        let Some(files) = input.files() else { return; };
+        let names = (0..files.length()).filter_map(|index| files.item(index)).map(|file| file.name()).collect::<Vec<_>>();
+        set_capture_names.set(names);
+    };
+    let on_models_changed = move |event: Event| {
+        let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) else { return; };
+        let Some(files) = input.files() else { return; };
+        let names = (0..files.length()).filter_map(|index| files.item(index)).map(|file| file.name()).collect::<Vec<_>>();
+        set_model_names.set(names);
+    };
+
+    view! {
+        <section class="studio-shell">
+            <div class="studio-header">
+                <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or inspect an existing 3D artifact."</p></div>
+                <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill"><i></i>"LOCAL SESSION"</span></div>
+            </div>
+            <div class="studio-layout">
+                <aside class="studio-sidebar">
+                    <div class="panel-heading"><span>"PROJECT"</span><span class="panel-menu">"•••"</span></div>
+                    <label class="field-label" for="project-name">"Project name"</label>
+                    <input id="project-name" class="text-field" prop:value=move || project_name.get() on:input=move |event| set_project_name.set(event_target_value(&event)) />
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"WORKFLOW"</span><span class="count-label">"01 / 04"</span></div>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())><span class="workflow-index">"01"</span><span><b>"Capture images"</b><small>"Add photos and video frames"</small></span></button>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
+                    <button class="workflow-item" disabled><span class="workflow-index">"03"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
+                    <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Export"</b><small>"Formats and project delivery"</small></span></button>
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
+                    <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>
+                    <div class="target-row"><span class="target-dot cloud-dot"></span>"Point cloud"</div>
+                    <div class="target-row"><span class="target-dot splat-dot"></span>"Gaussian splat"</div>
+                </aside>
+
+                <section class="workspace-main">
+                    <div class="workspace-toolbar">
+                        <div class="breadcrumb"><span>"Projects"</span><b>"/"</b><strong>{move || project_name.get()}</strong></div>
+                        <span class="prototype-label">"FOUNDATION PROTOTYPE"</span>
+                    </div>
+                    <div class="workspace-tabs">
+                        <button class:tab-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())>"Capture intake"</button>
+                        <button class:tab-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())>"Reconstruction"</button>
+                    </div>
+                    {move || if workspace_tab.get() == "capture" {
+                        view! {
+                            <div class="intake-area">
+                                <div class="intake-card">
+                                    <div class="upload-symbol">"＋"</div><h2>"Add capture images"</h2>
+                                    <p>"Select overlapping photos of the same subject or scene. Files are read from your browser selection; this prototype does not upload them."</p>
+                                    <label class="button button-primary" for="capture-input">"Choose images"</label>
+                                    <input id="capture-input" class="visually-hidden" type="file" accept="image/*" multiple on:change=on_captures_changed />
+                                    <div class="drop-hint">"JPG · PNG · WEBP · TIFF (decoder support is planned)"</div>
+                                </div>
+                                <div class="asset-list">
+                                    <div class="asset-list-heading"><b>"Capture set"</b><span>{move || format!("{} selected", capture_names.get().len())}</span></div>
+                                    {move || {
+                                        let names = capture_names.get();
+                                        if names.is_empty() {
+                                            view! { <div class="empty-list"><span>"◫"</span><p>"Your selected images will appear here."</p></div> }.into_any()
+                                        } else {
+                                            view! { <ul class="file-list">{names.into_iter().map(|name| view! { <li><span class="file-type">"IMG"</span><span>{name}</span></li> }).collect_view()}</ul> }.into_any()
+                                        }
+                                    }}
+                                </div>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="reconstruction-area">
+                                <div class="reconstruction-choice"><span class="choice-number">"01"</span><div><h3>"Multi-view photogrammetry"</h3><p>"Recover camera positions and scene geometry from overlapping photos. The first pipeline establishes sparse camera calibration before dense reconstruction."</p></div><span class="choice-status">"PLANNED"</span></div>
+                                <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
+                                <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"PLANNED"</span></div>
+                                <div class="notice-box"><strong>"No reconstruction engine is connected yet."</strong><span>"This view records the intended workflow; compute controls will be enabled as each backend passes its validation gates."</span></div>
+                            </div>
+                        }.into_any()
+                    }}
+                </section>
+
+                <aside class="inspector-sidebar">
+                    <div class="panel-heading"><span>"INSPECTOR"</span><span class="inspector-icon">"⌘"</span></div>
+                    <div class="inspector-group"><span class="inspector-label">"PROJECT STATUS"</span><strong>"Not saved"</strong><p>"This is a temporary browser session. Persistent project storage is a next milestone."</p></div>
+                    <div class="inspector-group"><span class="inspector-label">"SELECTED CAPTURES"</span><div class="inspector-metric">{move || capture_names.get().len()}<small>"images"</small></div></div>
+                    <div class="inspector-group">
+                        <span class="inspector-label">"3D ASSET IMPORT"</span>
+                        <label class="asset-import-button" for="model-input">"＋ Import existing 3D asset"</label>
+                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.ply,.stl,.splat,.spz,.sog,.ksplat" multiple on:change=on_models_changed />
+                        <small class="format-note">"GLB · glTF · OBJ · PLY · STL · SPLAT · SPZ"</small>
+                        <div class="selected-models">{move || model_names.get().into_iter().map(|name| view!{<span>{name}</span>}).collect_view()}</div>
+                    </div>
+                    <div class="inspector-group"><span class="inspector-label">"RUNTIME"</span><div class="runtime-state"><i></i>"Browser only"</div><p>"No API or cloud worker connected."</p></div>
+                    <div class="privacy-note"><span>"◇"</span><div><b>"Local by default"</b><small>"No files are transmitted by this prototype."</small></div></div>
+                </aside>
+            </div>
+            <p class="workspace-disclaimer">"Foundation status: file selection and workspace navigation are implemented. Reading image pixels, 3D parsing/rendering, reconstruction, persistence and exports are not yet connected."</p>
+        </section>
+    }
+}
+
+#[component]
+fn Documentation(set_page: WriteSignal<Page>) -> impl IntoView {
+    view! {
+        <section class="docs-page">
+            <div class="eyebrow">"DOCUMENTATION"</div><h1>"Build, reconstruct, understand."</h1>
+            <p class="docs-lead">"Technical and user documentation is maintained alongside the source so architecture, implementation and product behavior stay aligned."</p>
+            <div class="docs-grid">
+                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/product" target="_blank" rel="noreferrer"><span>"01"</span><h2>"Product & UX"</h2><p>"Product brief, requirements, workflows and application design."</p><b>"Browse product docs ↗"</b></a>
+                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/architecture" target="_blank" rel="noreferrer"><span>"02"</span><h2>"Architecture"</h2><p>"Rust workspace, pipeline, outputs, AI runtime, geospatial and deployment."</p><b>"Browse architecture ↗"</b></a>
+                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/research" target="_blank" rel="noreferrer"><span>"03"</span><h2>"Research"</h2><p>"Photogrammetry engines, AI models, format choices and reference reviews."</p><b>"Browse research ↗"</b></a>
+                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/planning" target="_blank" rel="noreferrer"><span>"04"</span><h2>"Roadmap & delivery"</h2><p>"Milestones, quality gates, test strategy and agent handoff."</p><b>"Browse planning ↗"</b></a>
+                <a href="https://github.com/aliasfoxkde/img2mesh/wiki" target="_blank" rel="noreferrer"><span>"05"</span><h2>"GitHub Wiki"</h2><p>"User-facing setup, capture guides, workflows and output formats."</p><b>"Open Wiki ↗"</b></a>
+                <a href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer"><span>"06"</span><h2>"Contributing"</h2><p>"Source code, issues, discussions, security and contribution guidelines."</p><b>"Open repository ↗"</b></a>
+            </div>
+            <div class="docs-callout"><div><b>"Want to explore the interface?"</b><p>"The Studio foundation is available now; reconstruction functionality is being developed in phases."</p></div><button class="button button-primary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button></div>
+        </section>
+    }
+}

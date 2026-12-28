@@ -2,20 +2,67 @@
 
 ## Current state
 
-This branch is the product/engineering foundation. It does not yet contain the Rust workspace, web app, reconstruction engine, CLI, HTTP API or MCP server. There are no app commands to run until Phase 0 creates the workspace.
+The foundation branch contains a starter Rust workspace and a minimal Leptos CSR application. The CLI can create and validate project manifests; the loopback API exposes health/capability endpoints; MCP exposes capability and manifest-validation tools. The browser Studio currently previews selected filenames only.
+
+Photogrammetry, image decoding, persistent project storage, actual 3D rendering, exports and AI inference are not implemented yet.
+
+## Prerequisites
+
+- Stable Rust toolchain from `rust-toolchain.toml`.
+- Cargo, rustfmt and Clippy components.
+- `wasm32-unknown-unknown` target.
+- Trunk for browser development/build.
+- Current browser supporting WebAssembly.
+
+## First build
+
+```bash
+rustup show
+rustup target add wasm32-unknown-unknown
+cargo fmt --all -- --check
+cargo test --workspace --exclude img2mesh-web
+cargo check -p img2mesh-web --target wasm32-unknown-unknown
+cargo build --workspace
+```
+
+## Run the browser app
+
+```bash
+cargo install trunk
+cd crates/web
+trunk serve
+```
+
+## Try the CLI
+
+```bash
+cargo run -p img2mesh-cli -- capabilities
+cargo run -p img2mesh-cli -- init --name "Sample project" --output project.img2mesh.json
+cargo run -p img2mesh-cli -- validate project.img2mesh.json
+```
+
+## Try the optional local API
+
+```bash
+cargo run -p img2mesh-server
+curl http://127.0.0.1:8787/health
+curl http://127.0.0.1:8787/api/v1/capabilities
+```
+
+The starter server binds to loopback only.
+
+## Run MCP
+
+```bash
+cargo run -p img2mesh-mcp
+```
+
+Configure that executable as a stdio MCP server in your MCP client.
 
 ## Contributor workflow
 
-1. Read root AGENTS.md.
-2. Review product requirements, architecture, roadmap and quality gates.
-3. Check implementation tracker and active branch.
-4. Follow .github/CONTRIBUTING.md.
-5. Keep work atomic and attach test/benchmark evidence.
-
-## Planned browser toolchain
-
-Target stable Rust, wasm32-unknown-unknown, Trunk and Leptos CSR. Pin exact toolchain and commands after workspace bootstrap. Reference: https://book.leptos.dev/getting_started/index.html.
-
-## First implementation objective
-
-A clean clone should eventually support cargo fmt --all --check, cargo clippy --workspace --all-targets -- -D warnings, cargo test --workspace, trunk serve, and reproducible Pages/release workflows. These are future targets, not runnable in this documentation-only branch.
+1. Read [AGENTS.md](../../AGENTS.md) and the product requirements.
+2. Review the architecture and current implementation tracker.
+3. Work in atomic, testable slices.
+4. Run formatting, lint, tests and browser-target checks.
+5. Update docs, fixtures, license notes and tracker with the implementation.

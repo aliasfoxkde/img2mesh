@@ -1,32 +1,60 @@
 # Build and Deployment
 
-## Targets
+## Execution and packaging targets
 
-| Target | Output | Hosting |
+| Target | Output | Current status |
 |---|---|---|
-| Browser CSR | Static assets + WASM | GitHub Pages canonical; Cloudflare optional |
-| Marketing/docs SSR | Optional server bundle | Vercel or similar if justified |
-| CLI | Native executable | GitHub Releases |
-| HTTP API | Native binary/container | User-hosted/optional control plane |
-| MCP | Native stdio executable | MCP client |
-| Worker | Native process/container | Local or managed CPU/GPU infrastructure |
+| Browser CSR | Static HTML/CSS/JS/WASM | Leptos shell bootstrapped; viewer/compute not complete |
+| GitHub Pages | Static CSR site | Workflow configured for `main`; repository Pages setting must use GitHub Actions |
+| Cloudflare Pages | Same static output with optional COOP/COEP | Optional headers file prepared; deployment not configured |
+| Vercel/SSR | Optional public marketing/docs SSR | Not configured; editor remains CSR |
+| CLI | Native executable | Starter `img2mesh` commands |
+| HTTP API | Native Axum binary | Loopback health/capability API only |
+| MCP | Native stdio executable | Capability and manifest-validation tools |
+| Worker | Native CPU/GPU service | Planned |
+
+## Local browser build
+
+```bash
+rustup target add wasm32-unknown-unknown
+cargo install trunk
+cd crates/web
+trunk build --release --public-url /
+```
 
 ## GitHub Pages
 
-App must be static CSR, path-aware and independent of response headers not configurable on Pages. Threaded WASM is optional; non-threaded fallback is mandatory.
+The Pages workflow builds the CSR app using the repository project path:
+
+```bash
+cd crates/web
+trunk build --release --public-url /img2mesh/
+```
+
+In repository settings, set **Pages → Build and deployment → Source → GitHub Actions**. The workflow deploys the static output on pushes to `main`; it does not deploy from feature branches.
+
+GitHub Pages cannot be assumed to provide arbitrary COOP/COEP response headers. The app must work without cross-origin isolation, threaded WASM or WebGPU. Browser compute needs compatible fallbacks.
 
 ## Cloudflare Pages
 
-Deploy same static bundle. Optional _headers config may add COOP/COEP. Verify all fonts, scripts, models and external resources before enabling isolation. Pages Functions/SSR must set headers in responses separately.
+Build the same static output, then deploy `crates/web/dist` using a configured Cloudflare Pages project. The optional `crates/web/public/_headers` file supplies COOP/COEP and security headers when copied into the static output. Use cross-origin isolation only after verifying every subresource is same-origin or explicitly CORS/CORP compatible.
 
-## Vercel/SSR
+Example after creating a Pages project:
 
-Adopt SSR only for a specific marketing/docs requirement. Editor remains client-side. Do not tie reconstruction to serverless timeouts.
+```bash
+npx wrangler pages deploy crates/web/dist --project-name <your-pages-project>
+```
 
-## Releases
+No Cloudflare project or credentials are assumed by this repository.
 
-Build supported native targets, WASM/CSR, checksums, SBOM and license notices. Record toolchain/dependency versions, release notes and project-schema migration policy.
+## Vercel and SSR
+
+SSR is optional for marketing/docs discovery only. Do not couple the editor, project state or reconstruction jobs to SSR or short-lived serverless request lifetimes. A later Vercel adapter may render public routes while the application itself remains CSR.
+
+## Native releases
+
+Release builds must eventually include supported target triples, toolchain version, checksum, SBOM, license notices, changelog and schema migration policy. Cross-platform support is not claimed until CI build and smoke-test evidence exists.
 
 ## Secrets
 
-No provider secret or signing key in source/frontend assets. Use Actions OIDC or encrypted secrets for deployment. Public endpoints are config, not secrets.
+No provider API key, signing key or deployment credential belongs in frontend assets or committed configuration. Use repository Actions secrets/OIDC for deployment and server/native credential storage for inference providers.
