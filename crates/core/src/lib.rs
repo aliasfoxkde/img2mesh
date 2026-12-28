@@ -1,11 +1,11 @@
-pub mod relief;
-
-pub use relief::{BinaryMask, ReliefError, TriangleMesh, extrude_binary_mask};
-
 //! Target-neutral contracts shared by the browser, CLI, API and MCP interfaces.
 //!
 //! This crate deliberately contains no UI, filesystem, HTTP, GPU or model-runtime
 //! dependencies. Processing engines will be added behind these stable contracts.
+
+pub mod relief;
+
+pub use relief::{BinaryMask, ReliefError, TriangleMesh, extrude_binary_mask};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
