@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use img2mesh_core::{ProjectManifest, RuntimeCapabilities};
+use img2mesh_core::{BinaryMask, ProjectManifest, RuntimeCapabilities, extrude_binary_mask};
 use std::{
     fs,
     path::PathBuf,
@@ -34,6 +34,18 @@ enum Command {
         #[arg(value_name = "MANIFEST")]
         manifest: PathBuf,
     },
+    /// Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ relief.
+    Relief {
+        /// JSON file containing width, height and row-major boolean pixels.
+        #[arg(long)]
+        mask: PathBuf,
+        /// Extrusion depth in project-local units.
+        #[arg(long, default_value_t = 0.1)]
+        depth: f32,
+        /// Output Wavefront OBJ path.
+        #[arg(long, default_value = "relief.obj")]
+        output: PathBuf,
+    },
 }
 
 fn main() -> Result<()> {
@@ -64,6 +76,26 @@ fn main() -> Result<()> {
                 .validate()
                 .context("project manifest validation failed")?;
             println!("Valid img2mesh project: {}", project.name);
+        }
+        Command::Relief {
+            mask,
+            depth,
+            output,
+        } => {
+            let contents = fs::read_to_string(&mask)
+                .with_context(|| format!("could not read {}", mask.display()))?;
+            let binary_mask: BinaryMask = serde_json::from_str(&contents)
+                .with_context(|| format!("invalid mask JSON in {}", mask.display()))?;
+            let mesh = extrude_binary_mask(&binary_mask, depth)
+                .context("could not extrude binary mask")?;
+            fs::write(&output, mesh.to_obj())
+                .with_context(|| format!("could not write {}", output.display()))?;
+            println!(
+                "Wrote {} vertices and {} triangles to {}",
+                mesh.vertices.len(),
+                mesh.triangles.len(),
+                output.display()
+            );
         }
     }
     Ok(())
