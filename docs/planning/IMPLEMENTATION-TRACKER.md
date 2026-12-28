@@ -1,6 +1,6 @@
 # Implementation Tracker
 
-Last updated: 2026-12-27
+Last updated: 2026-12-28
 
 ## Status policy
 
@@ -25,7 +25,7 @@ Last updated: 2026-12-27
 | HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
 | MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
-| Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
+| Browser project persistence | Implemented foundation slice | IndexedDB database opening, schema v1 with projects/files stores, async request helpers, ProjectSummary/LoadedProject types; UI integration and OPFS asset storage pending |
 | Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
 | 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
 | Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
