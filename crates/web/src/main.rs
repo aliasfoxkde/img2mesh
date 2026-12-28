@@ -1,7 +1,7 @@
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
-use pulldown_cmark::{Event, Options, Parser, html};
 use js_sys::Array;
 use leptos::prelude::*;
+use pulldown_cmark::{Event as MarkdownEvent, Options, Parser, html};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
 
@@ -10,6 +10,14 @@ enum Page {
     Home,
     Studio,
     Docs,
+}
+
+/// A locally generated relief OBJ download: an object-URL plus mesh statistics.
+#[derive(Clone)]
+struct ReliefDownload {
+    url: String,
+    vertices: usize,
+    triangles: usize,
 }
 
 fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), String> {
@@ -600,7 +608,9 @@ fn documentation_html(markdown: &str) -> String {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
     let parser = Parser::new_ext(markdown, options).map(|event| match event {
-        Event::Html(raw_html) | Event::InlineHtml(raw_html) => Event::Text(raw_html),
+        MarkdownEvent::Html(raw_html) | MarkdownEvent::InlineHtml(raw_html) => {
+            MarkdownEvent::Text(raw_html)
+        }
         other => other,
     });
     let mut output = String::new();
