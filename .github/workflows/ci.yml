@@ -32,3 +32,12 @@ jobs:
         run: cargo clippy --workspace --exclude img2mesh-web --all-targets -- -D warnings
       - name: Browser WASM compile check
         run: cargo check -p img2mesh-web --target wasm32-unknown-unknown
+      - name: Native binary build
+        run: cargo build --workspace --exclude img2mesh-web
+      - name: Upload resolved Cargo lockfile
+        uses: actions/upload-artifact@v4
+        with:
+          name: img2mesh-cargo-lock
+          path: Cargo.lock
+          if-no-files-found: error
+          retention-days: 5

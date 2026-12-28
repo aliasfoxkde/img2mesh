@@ -76,7 +76,7 @@ rustup target add wasm32-unknown-unknown
 cargo fmt --all -- --check
 cargo test --workspace --exclude img2mesh-web
 cargo check -p img2mesh-web --target wasm32-unknown-unknown
-cargo build --workspace
+cargo build --workspace --exclude img2mesh-web
 ```
 
 ### Run the browser app
