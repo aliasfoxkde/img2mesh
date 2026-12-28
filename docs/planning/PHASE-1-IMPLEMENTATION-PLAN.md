@@ -20,6 +20,7 @@ This does **not** mean that selected files are decoded, persisted, rendered, rec
 
 - Define and test project manifest schema migrations.
 - Implement browser IndexedDB/OPFS asset storage with quota inspection, cancellation and recovery.
+  - **Progress:** IndexedDB persistence implemented with save/list/load/delete operations and Studio UI integration. OPFS asset storage pending.
 - Store asset bytes by content hash; keep manifest small.
 - Add import/restore/export project archive format with path traversal protections.
 - Use the same manifest validation in browser and native paths.
