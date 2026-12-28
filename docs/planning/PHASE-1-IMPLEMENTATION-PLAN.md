@@ -69,3 +69,8 @@ SfM, MVS, single-image model inference, production mesh processing, Gaussian-spl
 ## Additional core-contract work completed
 
 The project manifest now supports separate typed metadata for mesh, point-cloud and Gaussian-splat artifacts and validates that the metadata variant matches the declared artifact kind. Tests cover mismatched variants and a valid Gaussian-splat artifact. This does not parse or store geometry bytes.
+
+
+## Browser deterministic relief slice
+
+The Studio now invokes the shared core directly in WASM: users can paste a bounded binary mask, set extrusion depth, generate a closed OBJ mesh and download it through a browser Blob URL. The workflow is local-only. It does not yet decode/segment an image, persist a project, show a 3D preview or infer hidden surfaces.

@@ -1,7 +1,8 @@
 use img2mesh_core::RuntimeCapabilities;
 use leptos::prelude::*;
-use wasm_bindgen::JsCast;
-use web_sys::{Event, HtmlInputElement};
+use js_sys::Array;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{Blob, Event, HtmlInputElement, Url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -157,6 +158,23 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (capture_names, set_capture_names) = signal(Vec::<String>::new());
     let (model_names, set_model_names) = signal(Vec::<String>::new());
     let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
+    let (mask_json, set_mask_json) = signal(
+        r#"{
+  "width": 5,
+  "height": 5,
+  "pixels": [
+    false, false, true, false, false,
+    false, true, true, true, false,
+    true, true, true, true, true,
+    false, true, true, true, false,
+    false, false, true, false, false
+  ]
+}"#
+        .to_string(),
+    );
+    let (relief_depth, set_relief_depth) = signal("0.2".to_string());
+    let (relief_status, set_relief_status) = signal(None::<String>);
+    let (relief_download, set_relief_download) = signal(None::<ReliefDownload>);
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -190,11 +208,71 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             .collect::<Vec<_>>();
         set_model_names.set(names);
     };
+    let on_generate_relief = move |_| {
+        set_relief_status.set(Some("Validating mask and generating mesh locally…".into()));
+        let mask = match serde_json::from_str::<BinaryMask>(&mask_json.get()) {
+            Ok(mask) => mask,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Invalid mask JSON: {error}")));
+                return;
+            }
+        };
+        let depth = match relief_depth.get().trim().parse::<f32>() {
+            Ok(depth) => depth,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Invalid extrusion depth: {error}")));
+                return;
+            }
+        };
+        let mesh = match extrude_binary_mask(&mask, depth) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Relief generation failed: {error}")));
+                return;
+            }
+        };
+        let obj = mesh.to_obj();
+        let parts = Array::new();
+        parts.push(&JsValue::from_str(&obj));
+        let blob = match Blob::new_with_str_sequence(parts.as_ref()) {
+            Ok(blob) => blob,
+            Err(error) => {
+                set_relief_status.set(Some(format!(
+                    "Could not create the OBJ download: {}",
+                    error.as_string().unwrap_or_else(|| "browser Blob error".into())
+                )));
+                return;
+            }
+        };
+        let url = match Url::create_object_url_with_blob(&blob) {
+            Ok(url) => url,
+            Err(error) => {
+                set_relief_status.set(Some(format!(
+                    "Could not create the OBJ download URL: {}",
+                    error.as_string().unwrap_or_else(|| "browser URL error".into())
+                )));
+                return;
+            }
+        };
+        if let Some(previous) = relief_download.get() {
+            let _ = Url::revoke_object_url(&previous.url);
+        }
+        let vertices = mesh.vertices.len();
+        let triangles = mesh.triangles.len();
+        set_relief_download.set(Some(ReliefDownload {
+            url,
+            vertices,
+            triangles,
+        }));
+        set_relief_status.set(Some(format!(
+            "Generated {vertices} vertices and {triangles} triangles. No files were uploaded."
+        )));
+    };
 
     view! {
         <section class="studio-shell">
             <div class="studio-header">
-                <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or inspect an existing 3D artifact."</p></div>
+                <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or try deterministic silhouette relief."</p></div>
                 <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill"><i></i>"LOCAL SESSION"</span></div>
             </div>
             <div class="studio-layout">
@@ -206,8 +284,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="panel-heading"><span>"WORKFLOW"</span><span class="count-label">"01 / 04"</span></div>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())><span class="workflow-index">"01"</span><span><b>"Capture images"</b><small>"Add photos and video frames"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
-                    <button class="workflow-item" disabled><span class="workflow-index">"03"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
-                    <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Export"</b><small>"Formats and project delivery"</small></span></button>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())><span class="workflow-index">"03"</span><span><b>"Deterministic relief"</b><small>"Binary mask to OBJ mesh"</small></span></button>
+                    <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
                     <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>
@@ -223,6 +301,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="workspace-tabs">
                         <button class:tab-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())>"Capture intake"</button>
                         <button class:tab-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())>"Reconstruction"</button>
+                        <button class:tab-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())>"Relief tool"</button>
                     </div>
                     {move || if workspace_tab.get() == "capture" {
                         view! {
@@ -247,13 +326,43 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 </div>
                             </div>
                         }.into_any()
-                    } else {
+                    } else if workspace_tab.get() == "reconstruct" {
                         view! {
                             <div class="reconstruction-area">
                                 <div class="reconstruction-choice"><span class="choice-number">"01"</span><div><h3>"Multi-view photogrammetry"</h3><p>"Recover camera positions and scene geometry from overlapping photos. The first pipeline establishes sparse camera calibration before dense reconstruction."</p></div><span class="choice-status">"PLANNED"</span></div>
                                 <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
-                                <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"PLANNED"</span></div>
-                                <div class="notice-box"><strong>"No reconstruction engine is connected yet."</strong><span>"This view records the intended workflow; compute controls will be enabled as each backend passes its validation gates."</span></div>
+                                <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"IMPLEMENTED / 2.5D"</span></div>
+                                <div class="notice-box"><strong>"Reconstruction engines are not connected yet."</strong><span>"The deterministic relief tool is available in the separate Relief tab. SfM/MVS and generative inference remain planned."</span></div>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="relief-area">
+                                <div class="relief-intro">
+                                    <div class="eyebrow">"LOCAL / NO AI REQUIRED"</div>
+                                    <h2>"Silhouette to 3D relief"</h2>
+                                    <p>"Paste a row-major binary mask. The Rust/WASM core creates a closed, extruded OBJ mesh locally. This adds thickness and boundary walls; it does not predict the real back, top or hidden shape."</p>
+                                </div>
+                                <label class="field-label" for="mask-json">"Binary mask JSON"</label>
+                                <textarea id="mask-json" class="mask-json" rows="12" prop:value=move || mask_json.get() on:input=move |event| set_mask_json.set(event_target_value(&event))></textarea>
+                                <div class="relief-controls">
+                                    <div><label class="field-label" for="relief-depth">"Extrusion depth"</label><input id="relief-depth" class="text-field" type="number" min="0.001" step="0.01" prop:value=move || relief_depth.get() on:input=move |event| set_relief_depth.set(event_target_value(&event)) /></div>
+                                    <button class="button button-primary" on:click=on_generate_relief>"Generate OBJ locally"</button>
+                                </div>
+                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. A sample mask is preloaded."</p>
+                                {move || match relief_status.get() {
+                                    Some(status) => view! { <div class="relief-status">{status}</div> }.into_any(),
+                                    None => view! { <div class="relief-status muted">"Ready for a binary mask."</div> }.into_any(),
+                                }}
+                                {move || match relief_download.get() {
+                                    Some(download) => view! {
+                                        <div class="relief-result">
+                                            <div><strong>{format!("{} vertices · {} triangles", download.vertices, download.triangles)}</strong><small>"Closed OBJ mesh · derived 2.5D geometry"</small></div>
+                                            <a class="button button-secondary" href=download.url download="img2mesh-relief.obj">"Download OBJ"</a>
+                                        </div>
+                                    }.into_any(),
+                                    None => ().into_any(),
+                                }}
                             </div>
                         }.into_any()
                     }}
@@ -274,7 +383,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="privacy-note"><span>"◇"</span><div><b>"Local by default"</b><small>"No files are transmitted by this prototype."</small></div></div>
                 </aside>
             </div>
-            <p class="workspace-disclaimer">"Foundation status: file selection and workspace navigation are implemented. Reading image pixels, 3D parsing/rendering, reconstruction, persistence and exports are not yet connected."</p>
+            <p class="workspace-disclaimer">"Foundation status: image/model inputs currently list selected file names. Deterministic binary-mask extrusion runs in the shared Rust/WASM core and exports OBJ locally. Project persistence, image decoding, 3D parsing/rendering and photogrammetry remain in progress."</p>
         </section>
     }
 }

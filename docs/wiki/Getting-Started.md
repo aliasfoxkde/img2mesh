@@ -53,3 +53,10 @@ Add one image, choose deterministic relief or AI full-object generation, review/
 ## Execution modes
 
 Browser CSR/WASM for validated bounded tasks; native CLI/local service for larger jobs; optional remote workers after explicit data-transfer consent. WebGPU, shared-memory threads and codecs are capability-detected, not mandatory browser assumptions.
+
+
+## Try the browser relief tool
+
+In Studio, open **Relief tool**. A small example mask is loaded by default. Choose a positive depth, generate the OBJ locally, and download it. You can replace the mask JSON with your own row-major boolean pixels (`true` means object). The current limit is 512 × 512 pixels.
+
+This creates 2.5D extruded silhouette geometry only. It does not find a mask from a photograph or generate the unseen back/top/sides.

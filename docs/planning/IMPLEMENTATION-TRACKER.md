@@ -24,7 +24,7 @@ Last updated: 2026-12-27
 | CLI | Starter implementation | `capabilities`, `init`, `validate`, deterministic `relief` OBJ generation; smoke-test automation pending |
 | HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
 | MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
-| Leptos CSR UI | Starter implementation | Landing, docs navigation, Studio shell and local file-selection name preview |
+| Leptos CSR UI | Starter implementation | Landing, docs navigation, Studio shell, local file-selection name preview, and local WASM binary-mask relief-to-OBJ workflow |
 | Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
 | Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
 | 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
@@ -34,7 +34,7 @@ Last updated: 2026-12-27
 | Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
-| Single-image deterministic relief | Implemented (core interfaces) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via core, CLI, loopback API and MCP; browser mask creation/viewer still planned |
+| Single-image deterministic relief | Implemented (mask input + extrusion) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via shared core, browser/WASM, CLI, loopback API and MCP; browser mask segmentation and 3D preview remain planned |
 | Single-image AI inference | Research | TripoSR ONNX/WebGPU first browser spike; TripoSG/TRELLIS.2 local/remote comparisons |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
 | API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
@@ -55,4 +55,4 @@ Commit `3019117d47c8a321a00b47177c604555e50024e1` passed formatting, native work
 
 ## Deterministic relief implementation
 
-A pure-Rust binary-mask extrusion operation is now implemented with manifold-edge fixtures for a single pixel and adjacent pixels, input-bound validation and OBJ serialization. It is deliberately described as 2.5D derived geometry, not full single-image reconstruction. Browser-side mask creation and actual viewer preview are still outstanding.
+A pure-Rust binary-mask extrusion operation is now implemented with manifold-edge fixtures for a single pixel and adjacent pixels, input-bound validation and OBJ serialization. The browser Studio accepts mask JSON, creates an OBJ Blob locally and exposes a download link. It is deliberately described as 2.5D derived geometry, not full single-image reconstruction. Browser-side mask creation and actual viewer preview are still outstanding.

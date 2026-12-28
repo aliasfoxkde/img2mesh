@@ -82,3 +82,8 @@ Use licensed/redistributable data across categories, backgrounds and poses. Meas
 The deterministic fallback now has a small pure-Rust implementation: `extrude_binary_mask` converts a row-major binary silhouette into a closed prism-like triangle mesh and OBJ. It is available through the CLI, loopback HTTP API and MCP. Inputs are limited to 512 × 512; the user must already have a foreground mask.
 
 This operation supplies thickness and side walls but **does not infer the true back, top or hidden shape**. The complete-object requirement remains in the generative AI track and is not marked implemented.
+
+
+## Browser proof of concept
+
+The Studio now exposes a deterministic relief tool that accepts a user-confirmed binary mask, calls `extrude_binary_mask` in the shared Rust/WASM core, creates a browser Blob URL and downloads an OBJ. It is local-only and bounded to 512 × 512 pixels. The browser does not yet produce masks from photos or render the generated geometry.
