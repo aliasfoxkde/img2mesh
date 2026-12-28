@@ -33,7 +33,7 @@ img2mesh is a browser-first toolkit for turning photographs into inspectable 3D 
 | Single-image AI inference | Research only; not integrated |
 | Gaussian splat optimization/training | Research only; not integrated |
 
-The capture/model file inputs currently list selected filenames only. The separate relief tool accepts a user-provided binary mask, runs the shared Rust/WASM extrusion core locally and downloads OBJ; it does not segment source images or infer hidden surfaces.
+The capture/model file inputs currently list selected filenames only. The separate relief tool accepts a user-provided binary mask, runs the shared Rust/WASM extrusion core locally, shows a bounded projected preview with yaw control and downloads the full OBJ; it does not segment source images or infer hidden surfaces.
 
 ## Three first-class outputs
 

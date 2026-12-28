@@ -18,4 +18,4 @@ serde_json.workspace = true
 js-sys.workspace = true
 console_error_panic_hook.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Blob", "Url"] }
+web-sys = { workspace = true, features = ["Blob", "Url", "CanvasRenderingContext2d", "HtmlCanvasElement", "Document", "Window", "Element"] }

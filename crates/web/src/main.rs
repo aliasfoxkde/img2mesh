@@ -2,13 +2,122 @@ use img2mesh_core::RuntimeCapabilities;
 use leptos::prelude::*;
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue};
-use web_sys::{Blob, Event, HtmlInputElement, Url};
+use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Page {
     Home,
     Studio,
     Docs,
+}
+
+fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), String> {
+    const WIDTH: u32 = 720;
+    const HEIGHT: u32 = 420;
+    const MAX_PREVIEW_TRIANGLES: usize = 12_000;
+
+    let window = web_sys::window().ok_or_else(|| "Browser window is unavailable".to_string())?;
+    let document = window
+        .document()
+        .ok_or_else(|| "Browser document is unavailable".to_string())?;
+    let element = document
+        .get_element_by_id("relief-preview")
+        .ok_or_else(|| "Preview canvas is not mounted".to_string())?;
+    let canvas = element
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| "Preview element is not a canvas".to_string())?;
+    canvas.set_width(WIDTH);
+    canvas.set_height(HEIGHT);
+
+    let context = canvas
+        .get_context("2d")
+        .map_err(|error| error.as_string().unwrap_or_else(|| "Could not access 2D canvas".into()))?
+        .ok_or_else(|| "2D canvas context is unavailable".to_string())?
+        .dyn_into::<CanvasRenderingContext2d>()
+        .map_err(|_| "Canvas returned an unexpected rendering context".to_string())?;
+
+    context.set_fill_style(&JsValue::from_str("#0b1421"));
+    context.fill_rect(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT));
+    context.set_stroke_style(&JsValue::from_str("rgba(139, 181, 230, 0.72)"));
+    context.set_line_width(0.8);
+
+    if mesh.triangles.is_empty() || mesh.vertices.is_empty() {
+        return Ok(());
+    }
+
+    let extent = mesh
+        .vertices
+        .iter()
+        .flat_map(|vertex| vertex.iter())
+        .map(|value| f64::from(value.abs()))
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let scale = (f64::from(HEIGHT) * 0.36) / extent;
+    let yaw = yaw_degrees.to_radians();
+    let tilt: f64 = 0.58;
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_tilt, cos_tilt) = tilt.sin_cos();
+
+    let projected = mesh
+        .vertices
+        .iter()
+        .map(|vertex| {
+            let x = f64::from(vertex[0]);
+            let y = f64::from(vertex[1]);
+            let z = f64::from(vertex[2]);
+            let rotated_x = x * cos_yaw - y * sin_yaw;
+            let rotated_y = x * sin_yaw + y * cos_yaw;
+            let screen_y = rotated_y * cos_tilt - z * sin_tilt;
+            let depth = rotated_y * sin_tilt + z * cos_tilt;
+            (
+                f64::from(WIDTH) * 0.5 + rotated_x * scale,
+                f64::from(HEIGHT) * 0.5 - screen_y * scale,
+                depth,
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let stride = mesh.triangles.len().div_ceil(MAX_PREVIEW_TRIANGLES).max(1);
+    let mut faces = mesh
+        .triangles
+        .iter()
+        .enumerate()
+        .step_by(stride)
+        .filter_map(|(index, triangle)| {
+            let a = projected.get(triangle[0] as usize)?;
+            let b = projected.get(triangle[1] as usize)?;
+            let c = projected.get(triangle[2] as usize)?;
+            Some(((a.2 + b.2 + c.2) / 3.0, index))
+        })
+        .collect::<Vec<_>>();
+    faces.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (_, index) in faces {
+        let [a, b, c] = mesh.triangles[index];
+        let Some(a) = projected.get(a as usize) else {
+            continue;
+        };
+        let Some(b) = projected.get(b as usize) else {
+            continue;
+        };
+        let Some(c) = projected.get(c as usize) else {
+            continue;
+        };
+        context.begin_path();
+        context.move_to(a.0, a.1);
+        context.line_to(b.0, b.1);
+        context.line_to(c.0, c.1);
+        context.close_path();
+        context.set_fill_style(&JsValue::from_str("rgba(93, 155, 235, 0.34)"));
+        context.fill();
+        context.stroke();
+    }
+
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -175,6 +284,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (relief_depth, set_relief_depth) = signal("0.2".to_string());
     let (relief_status, set_relief_status) = signal(None::<String>);
     let (relief_download, set_relief_download) = signal(None::<ReliefDownload>);
+    let (relief_mesh, set_relief_mesh) = signal(None::<TriangleMesh>);
+    let (relief_yaw, set_relief_yaw) = signal(28.0_f64);
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -259,14 +370,30 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         }
         let vertices = mesh.vertices.len();
         let triangles = mesh.triangles.len();
+        set_relief_mesh.set(Some(mesh.clone()));
         set_relief_download.set(Some(ReliefDownload {
             url,
             vertices,
             triangles,
         }));
+        let preview_message = match render_relief_preview(&mesh, relief_yaw.get()) {
+            Ok(()) => "A projected preview is shown below.".to_string(),
+            Err(error) => format!("Preview unavailable: {error}"),
+        };
         set_relief_status.set(Some(format!(
-            "Generated {vertices} vertices and {triangles} triangles. No files were uploaded."
+            "Generated {vertices} vertices and {triangles} triangles locally. {preview_message}"
         )));
+    };
+    let on_relief_yaw_changed = move |event: Event| {
+        let Ok(angle) = event_target_value(&event).parse::<f64>() else {
+            return;
+        };
+        set_relief_yaw.set(angle);
+        if let Some(mesh) = relief_mesh.get() {
+            if let Err(error) = render_relief_preview(&mesh, angle) {
+                set_relief_status.set(Some(format!("Preview update failed: {error}")));
+            }
+        }
     };
 
     view! {
@@ -349,7 +476,13 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <div><label class="field-label" for="relief-depth">"Extrusion depth"</label><input id="relief-depth" class="text-field" type="number" min="0.001" step="0.01" prop:value=move || relief_depth.get() on:input=move |event| set_relief_depth.set(event_target_value(&event)) /></div>
                                     <button class="button button-primary" on:click=on_generate_relief>"Generate OBJ locally"</button>
                                 </div>
-                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. A sample mask is preloaded."</p>
+                                <div class="relief-preview-panel">
+                                    <div class="relief-preview-heading"><strong>"Mesh preview"</strong><span>"PROJECTED / LOCAL"</span></div>
+                                    <canvas id="relief-preview" width="720" height="420" aria-label="Projected preview of generated relief mesh"></canvas>
+                                    <label class="field-label" for="relief-yaw">"Orbit preview"</label>
+                                    <input id="relief-yaw" type="range" min="-180" max="180" step="1" prop:value=move || relief_yaw.get().to_string() on:input=on_relief_yaw_changed />
+                                </div>
+                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. Preview samples up to 12,000 triangles. A sample mask is preloaded."</p>
                                 {move || match relief_status.get() {
                                     Some(status) => view! { <div class="relief-status">{status}</div> }.into_any(),
                                     None => view! { <div class="relief-status muted">"Ready for a binary mask."</div> }.into_any(),

@@ -74,3 +74,6 @@ The project manifest now supports separate typed metadata for mesh, point-cloud 
 ## Browser deterministic relief slice
 
 The Studio now invokes the shared core directly in WASM: users can paste a bounded binary mask, set extrusion depth, generate a closed OBJ mesh and download it through a browser Blob URL. The workflow is local-only. It does not yet decode/segment an image, persist a project, show a 3D preview or infer hidden surfaces.
+
+
+The relief tab now includes a bounded projected Canvas2D mesh preview with a yaw slider. Preview rendering samples at most 12,000 triangles; OBJ export retains the complete generated mesh. This is intentionally a small proof, not the production WebGL/WebGPU viewer.

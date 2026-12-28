@@ -57,6 +57,6 @@ Browser CSR/WASM for validated bounded tasks; native CLI/local service for large
 
 ## Try the browser relief tool
 
-In Studio, open **Relief tool**. A small example mask is loaded by default. Choose a positive depth, generate the OBJ locally, and download it. You can replace the mask JSON with your own row-major boolean pixels (`true` means object). The current limit is 512 × 512 pixels.
+In Studio, open **Relief tool**. A small example mask is loaded by default. Choose a positive depth, generate the OBJ locally, inspect the projected preview with the yaw slider, and download it. You can replace the mask JSON with your own row-major boolean pixels (`true` means object). The current limit is 512 × 512 pixels.
 
 This creates 2.5D extruded silhouette geometry only. It does not find a mask from a photograph or generate the unseen back/top/sides.

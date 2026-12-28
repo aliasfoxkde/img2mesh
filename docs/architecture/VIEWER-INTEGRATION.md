@@ -66,3 +66,8 @@ For each representation include: tiny unit cube/colored point set/small splat se
 - [VLAM capabilities](https://github.com/Voluma-ai/vlam/blob/main/docs/capabilities.md)
 - [VLAM scene loading](https://github.com/Voluma-ai/vlam/blob/main/docs/guide/loading-scenes.md)
 - [SuperSplat](https://github.com/playcanvas/super-splat)
+
+
+## Current prototype status
+
+The browser's deterministic relief tab now displays a bounded Canvas2D projected mesh preview (sampling up to 12,000 triangles) with a yaw control. This previews only the mask-extrusion mesh. It is not the production renderer and does not provide general mesh editing, point-cloud rendering or Gaussian-splat rendering. Those remain separate viewer milestones.

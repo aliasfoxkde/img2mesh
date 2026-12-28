@@ -70,6 +70,6 @@ Configure that executable as a stdio MCP server in your MCP client.
 
 ## Try the browser deterministic relief tool
 
-Open **Studio → Relief tool**. The sample 5 × 5 binary mask is preloaded. Select a positive extrusion depth, then choose **Generate OBJ locally** and download the result. Replace the JSON with your own row-major `pixels` array (`true` = foreground). Masks are limited to 512 × 512 pixels.
+Open **Studio → Relief tool**. The sample 5 × 5 binary mask is preloaded. Select a positive extrusion depth, then choose **Generate OBJ locally** and download the result and inspect its projected preview using the yaw slider. Replace the JSON with your own row-major `pixels` array (`true` = foreground). Masks are limited to 512 × 512 pixels.
 
 This is 2.5D silhouette extrusion, not full hidden-surface reconstruction. Automatic image masking, project save/reopen and the 3D preview are not yet implemented.
