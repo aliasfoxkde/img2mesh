@@ -409,6 +409,7 @@ mod tests {
             origin: GeometryOrigin::Imported,
             source_refs: vec![],
             producer: None,
+            details: None,
         });
         assert!(matches!(
             manifest.validate(),
