@@ -27,12 +27,12 @@ This does **not** mean that selected files are decoded, persisted, rendered, rec
 
 ### 3. Capture intake and metadata
 
-- Read bytes only after explicit file selection; validate MIME, extension, dimensions and size.
-- Preserve source files and hashes; do not overwrite originals.
-- Extract raw EXIF/XMP including unknown attributes and maker/vendor fields where available.
-- Normalize timestamps, GPS, camera/lens, focal length, orientation and image dimensions with provenance and accuracy.
-- Derive heading, speed, camera footprint, GSD and blur/exposure hints only when inputs are sufficient; label estimates.
-- Support camera streams and per-frame telemetry joins without assuming filename patterns are universal.
+- Read bytes only after explicit file selection; validate MIME, extension, dimensions and size. **Completed:** Format validation (JPEG/PNG/WebP), size limits (50 MB), content-hash preservation.
+- Preserve source files and hashes; do not overwrite originals. **Completed:** Original bytes preserved, SHA-256 content hash computed.
+- Extract raw EXIF/XMP including unknown attributes and maker/vendor fields where available. **Completed:** Raw EXIF extracted as JSON with all fields including unknown; XMP packet extraction implemented.
+- Normalize timestamps, GPS, camera/lens, focal length, orientation and image dimensions with provenance and accuracy. **Completed:** Normalized capture metadata with dimensions, capture time, camera make/model, lens model, focal length, f-number, exposure time, ISO, GPS coordinates, altitude and orientation.
+- Derive heading, speed, camera footprint, GSD and blur/exposure hints only when inputs are sufficient; label estimates. **Planned:** Derived metadata estimation.
+- Support camera streams and per-frame telemetry joins without assuming filename patterns are universal. **Planned:** Camera stream grouping and telemetry joins.
 
 ### 4. Viewer proof of concept
 

@@ -1,6 +1,7 @@
 mod asset_storage;
 mod persistence;
 
+use img2mesh_core::image_decode::decode_image;
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
 use js_sys::Array;
 use leptos::prelude::*;
@@ -306,6 +307,9 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (relief_download, set_relief_download) = signal(None::<ReliefDownload>);
     let (relief_mesh, set_relief_mesh) = signal(None::<TriangleMesh>);
     let (relief_yaw, set_relief_yaw) = signal(28.0_f64);
+    let (decoded_images, set_decoded_images) =
+        signal(Vec::<img2mesh_core::image_decode::DecodedImage>::new());
+    let (image_decode_status, set_image_decode_status) = signal("No images decoded".to_string());
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -322,6 +326,37 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             .map(|file| file.name())
             .collect::<Vec<_>>();
         set_capture_names.set(names);
+
+        // Decode images asynchronously
+        let files_clone = files;
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut decoded = Vec::new();
+            let mut errors = Vec::new();
+
+            for i in 0..files_clone.length() {
+                if let Some(file) = files_clone.item(i) {
+                    match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                        Ok(array_buffer) => {
+                            let bytes = js_sys::Uint8Array::new(&array_buffer).to_vec();
+                            match decode_image(&bytes) {
+                                Ok(decoded_img) => decoded.push(decoded_img),
+                                Err(e) => errors.push(format!("{}: {}", file.name(), e)),
+                            }
+                        }
+                        Err(e) => errors.push(format!("{}: failed to read file", file.name())),
+                    }
+                }
+            }
+
+            if !decoded.is_empty() {
+                let count = decoded.len();
+                set_decoded_images.set(decoded);
+                set_image_decode_status.set(format!("Decoded {} images", count));
+            }
+            if !errors.is_empty() {
+                set_image_decode_status.set(format!("Decode errors: {}", errors.join(", ")));
+            }
+        });
     };
     let on_models_changed = move |event: Event| {
         let Some(input) = event
@@ -423,21 +458,35 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         wasm_bindgen_futures::spawn_local(async move {
             let name = project_name.get();
             let project_id = format!("project-{}", js_sys::Date::now() as i64);
+            let decoded = decoded_images.get();
             let manifest = img2mesh_core::ProjectManifest {
                 schema_version: 1,
                 project_id: project_id.clone(),
                 name: name.clone(),
                 created_at: js_sys::Date::now().to_string(),
                 coordinate_frame: Default::default(),
-                captures: capture_names
-                    .get()
-                    .into_iter()
-                    .map(|n| img2mesh_core::CaptureAsset {
-                        id: format!("capture-{}", js_sys::Date::now() as i64),
-                        file_name: n,
-                        media_type: "image/jpeg".to_string(),
-                        size_bytes: 0,
-                        content_hash: None,
+                captures: decoded
+                    .iter()
+                    .enumerate()
+                    .map(|(i, img)| img2mesh_core::CaptureAsset {
+                        id: format!("capture-{}-{}", js_sys::Date::now() as i64, i),
+                        file_name: format!(
+                            "image_{}.{}",
+                            i,
+                            match img.format {
+                                img2mesh_core::image_decode::ImageFormatKind::Jpeg => "jpg",
+                                img2mesh_core::image_decode::ImageFormatKind::Png => "png",
+                                img2mesh_core::image_decode::ImageFormatKind::WebP => "webp",
+                            }
+                        ),
+                        media_type: match img.format {
+                            img2mesh_core::image_decode::ImageFormatKind::Jpeg => "image/jpeg",
+                            img2mesh_core::image_decode::ImageFormatKind::Png => "image/png",
+                            img2mesh_core::image_decode::ImageFormatKind::WebP => "image/webp",
+                        }
+                        .to_string(),
+                        size_bytes: img.original_bytes.len() as u64,
+                        content_hash: Some(img.content_hash.clone()),
                     })
                     .collect(),
                 artifacts: vec![],

@@ -3,6 +3,7 @@
 //! This crate deliberately contains no UI, filesystem, HTTP, GPU or model-runtime
 //! dependencies. Processing engines will be added behind these stable contracts.
 
+pub mod image_decode;
 pub mod project;
 pub mod relief;
 

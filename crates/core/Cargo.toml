@@ -8,6 +8,8 @@ repository.workspace = true
 description = "Target-neutral project, artifact, metadata and capability contracts for img2mesh."
 
 [dependencies]
+image.workspace = true
+kamadak-exif.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
