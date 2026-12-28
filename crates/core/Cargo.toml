@@ -1,0 +1,12 @@
+[package]
+name = "img2mesh-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+description = "Target-neutral project, artifact, metadata and capability contracts for img2mesh."
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true

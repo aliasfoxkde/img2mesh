@@ -1,0 +1,666 @@
+use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
+use pulldown_cmark::{Event, Options, Parser, html};
+use js_sys::Array;
+use leptos::prelude::*;
+use wasm_bindgen::{JsCast, JsValue};
+use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Page {
+    Home,
+    Studio,
+    Docs,
+}
+
+fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), String> {
+    const WIDTH: u32 = 720;
+    const HEIGHT: u32 = 420;
+    const MAX_PREVIEW_TRIANGLES: usize = 12_000;
+
+    let window = web_sys::window().ok_or_else(|| "Browser window is unavailable".to_string())?;
+    let document = window
+        .document()
+        .ok_or_else(|| "Browser document is unavailable".to_string())?;
+    let element = document
+        .get_element_by_id("relief-preview")
+        .ok_or_else(|| "Preview canvas is not mounted".to_string())?;
+    let canvas = element
+        .dyn_into::<HtmlCanvasElement>()
+        .map_err(|_| "Preview element is not a canvas".to_string())?;
+    canvas.set_width(WIDTH);
+    canvas.set_height(HEIGHT);
+
+    let context = canvas
+        .get_context("2d")
+        .map_err(|error| {
+            error
+                .as_string()
+                .unwrap_or_else(|| "Could not access 2D canvas".into())
+        })?
+        .ok_or_else(|| "2D canvas context is unavailable".to_string())?
+        .dyn_into::<CanvasRenderingContext2d>()
+        .map_err(|_| "Canvas returned an unexpected rendering context".to_string())?;
+
+    context.set_fill_style_str("#0b1421");
+    context.fill_rect(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT));
+    context.set_stroke_style_str("rgba(139, 181, 230, 0.72)");
+    context.set_line_width(0.8);
+
+    if mesh.triangles.is_empty() || mesh.vertices.is_empty() {
+        return Ok(());
+    }
+
+    let extent = mesh
+        .vertices
+        .iter()
+        .flat_map(|vertex| vertex.iter())
+        .map(|value| f64::from(value.abs()))
+        .fold(0.0_f64, f64::max)
+        .max(1.0);
+    let scale = (f64::from(HEIGHT) * 0.36) / extent;
+    let yaw = yaw_degrees.to_radians();
+    let tilt: f64 = 0.58;
+    let (sin_yaw, cos_yaw) = yaw.sin_cos();
+    let (sin_tilt, cos_tilt) = tilt.sin_cos();
+
+    let projected = mesh
+        .vertices
+        .iter()
+        .map(|vertex| {
+            let x = f64::from(vertex[0]);
+            let y = f64::from(vertex[1]);
+            let z = f64::from(vertex[2]);
+            let rotated_x = x * cos_yaw - y * sin_yaw;
+            let rotated_y = x * sin_yaw + y * cos_yaw;
+            let screen_y = rotated_y * cos_tilt - z * sin_tilt;
+            let depth = rotated_y * sin_tilt + z * cos_tilt;
+            (
+                f64::from(WIDTH) * 0.5 + rotated_x * scale,
+                f64::from(HEIGHT) * 0.5 - screen_y * scale,
+                depth,
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let stride = mesh.triangles.len().div_ceil(MAX_PREVIEW_TRIANGLES).max(1);
+    let mut faces = mesh
+        .triangles
+        .iter()
+        .enumerate()
+        .step_by(stride)
+        .filter_map(|(index, triangle)| {
+            let a = projected.get(triangle[0] as usize)?;
+            let b = projected.get(triangle[1] as usize)?;
+            let c = projected.get(triangle[2] as usize)?;
+            Some(((a.2 + b.2 + c.2) / 3.0, index))
+        })
+        .collect::<Vec<_>>();
+    faces.sort_by(|left, right| {
+        left.0
+            .partial_cmp(&right.0)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (_, index) in faces {
+        let [a, b, c] = mesh.triangles[index];
+        let Some(a) = projected.get(a as usize) else {
+            continue;
+        };
+        let Some(b) = projected.get(b as usize) else {
+            continue;
+        };
+        let Some(c) = projected.get(c as usize) else {
+            continue;
+        };
+        context.begin_path();
+        context.move_to(a.0, a.1);
+        context.line_to(b.0, b.1);
+        context.line_to(c.0, c.1);
+        context.close_path();
+        context.set_fill_style_str("rgba(93, 155, 235, 0.34)");
+        context.fill();
+        context.stroke();
+    }
+
+    Ok(())
+}
+
+#[cfg(target_arch = "wasm32")]
+fn main() {
+    console_error_panic_hook::set_once();
+    leptos::mount::mount_to_body(App);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn main() {
+    eprintln!("img2mesh-web is a browser application; build for wasm32-unknown-unknown.");
+}
+
+#[component]
+fn App() -> impl IntoView {
+    let (page, set_page) = signal(Page::Home);
+    view! {
+        <div class="app-root">
+            <header class="topbar">
+                <button class="brand" on:click=move |_| set_page.set(Page::Home) aria-label="img2mesh home">
+                    <span class="brand-mark"><span></span><span></span><span></span></span>
+                    <span class="brand-name">"img2mesh"</span><span class="brand-version">"OPEN 3D"</span>
+                </button>
+                <nav class="top-nav" aria-label="Main navigation">
+                    <button class:active=move || page.get() == Page::Home on:click=move |_| set_page.set(Page::Home)>"Overview"</button>
+                    <button class:active=move || page.get() == Page::Docs on:click=move |_| set_page.set(Page::Docs)>"Documentation"</button>
+                    <button class:active=move || page.get() == Page::Studio on:click=move |_| set_page.set(Page::Studio)>"Studio"</button>
+                </nav>
+                <div class="top-actions">
+                    <a class="text-link" href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer">"GitHub ↗"</a>
+                    <button class="button button-small button-primary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button>
+                </div>
+            </header>
+            <main class="page-content">
+                {move || match page.get() {
+                    Page::Home => view! { <Landing set_page=set_page /> }.into_any(),
+                    Page::Studio => view! { <Studio set_page=set_page /> }.into_any(),
+                    Page::Docs => view! { <Documentation set_page=set_page /> }.into_any(),
+                }}
+            </main>
+            <footer class="site-footer">
+                <span>"img2mesh · Free and open source"</span>
+                <span>"Browser-first. Local by default. Built with Rust."</span>
+            </footer>
+        </div>
+    }
+}
+
+#[component]
+fn Landing(set_page: WriteSignal<Page>) -> impl IntoView {
+    let output_count = RuntimeCapabilities::current().output_kinds.len();
+    view! {
+        <section class="hero-section">
+            <div class="hero-copy">
+                <div class="eyebrow"><span class="status-dot"></span>"OPEN-SOURCE 3D RECONSTRUCTION"</div>
+                <h1>"From photographs to "<span class="gradient-text">"3D worlds."</span></h1>
+                <p class="hero-description">"A browser-first photogrammetry toolkit for building, inspecting and exporting real 3D assets. Powered by Rust and WebAssembly, with optional local and AI compute."</p>
+                <div class="hero-actions">
+                    <button class="button button-primary button-large" on:click=move |_| set_page.set(Page::Studio)>"Open the studio ↗"</button>
+                    <button class="button button-secondary button-large" on:click=move |_| set_page.set(Page::Docs)>"Explore documentation"</button>
+                </div>
+                <div class="hero-notes">
+                    <span><i class="mini-check"></i>"Free and open source"</span>
+                    <span><i class="mini-check"></i>"Local-first workflow"</span>
+                    <span><i class="mini-check"></i>"Rust + WebAssembly"</span>
+                </div>
+            </div>
+            <div class="hero-visual" aria-label="Abstract 3D reconstruction preview">
+                <div class="visual-glow"></div>
+                <div class="visual-topline"><span>"RECONSTRUCTION VIEWPORT"</span><span class="live-indicator">"● PREVIEW"</span></div>
+                <div class="visual-grid">
+                    <div class="axis axis-x"></div><div class="axis axis-y"></div><div class="axis axis-z"></div>
+                    <div class="mesh-object">
+                        <div class="mesh-face face-front"></div><div class="mesh-face face-side"></div><div class="mesh-face face-top"></div>
+                        <div class="mesh-wire wire-one"></div><div class="mesh-wire wire-two"></div><div class="mesh-wire wire-three"></div>
+                        <div class="mesh-node node-a"></div><div class="mesh-node node-b"></div><div class="mesh-node node-c"></div>
+                    </div>
+                </div>
+                <div class="visual-bottomline"><span>"MESH · POINT CLOUD · GAUSSIAN SPLAT"</span><span>"01 / 03"</span></div>
+            </div>
+        </section>
+
+        <section class="section-block">
+            <div class="section-heading">
+                <div><div class="eyebrow">"ONE WORKSPACE · THREE REPRESENTATIONS"</div><h2>"Choose the shape of your data."</h2></div>
+                <p>"Different reconstruction results need different structures, tools and viewers. img2mesh treats each as a first-class output."</p>
+            </div>
+            <div class="output-grid">
+                <article class="output-card">
+                    <div class="output-icon icon-mesh"><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"01 / SURFACE"</div><h3>"3D Meshes"</h3>
+                    <p>"Connected vertices and faces for editable objects, surface reconstruction, materials and 3D printing."</p>
+                    <div class="format-tags"><span>"GLB / glTF"</span><span>"OBJ"</span><span>"PLY"</span><span>"STL"</span></div>
+                </article>
+                <article class="output-card">
+                    <div class="output-icon icon-cloud"><span></span><span></span><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"02 / SAMPLES"</div><h3>"Point Clouds"</h3>
+                    <p>"Unstructured 3D samples with optional color, normals, confidence, classification and geospatial coordinates."</p>
+                    <div class="format-tags"><span>"PLY"</span><span>"PCD"</span><span>"LAS / LAZ"</span><span>"XYZ"</span></div>
+                </article>
+                <article class="output-card">
+                    <div class="output-icon icon-splat"><span></span><span></span><span></span><span></span></div>
+                    <div class="card-kicker">"03 / RADIANCE"</div><h3>"Gaussian Splats"</h3>
+                    <p>"View-dependent radiance scenes built from oriented 3D Gaussians, opacity, color and spherical harmonics."</p>
+                    <div class="format-tags"><span>"PLY"</span><span>"SOG"</span><span>"SPZ"</span><span>"glTF"</span></div>
+                </article>
+            </div>
+        </section>
+
+        <section class="feature-band">
+            <div class="feature-band-copy">
+                <div class="eyebrow">"ONE IMAGE. A COMPLETE OBJECT."</div><h2>"Go beyond the pixels."</h2>
+                <p>"The Image-to-3D workflow is designed to infer plausible hidden geometry — the back, sides, top and bottom — from a single photograph. Deterministic relief remains available without AI; generative inference is optional and clearly marked."</p>
+                <button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"How Image-to-3D works"</button>
+            </div>
+            <div class="inference-steps">
+                <div class="inference-step"><span class="step-number">"01"</span><div><b>"Observe"</b><small>"Input image, mask and metadata"</small></div><span class="step-state">"SOURCE"</span></div>
+                <div class="inference-step"><span class="step-number">"02"</span><div><b>"Infer"</b><small>"Predict unseen surfaces and shape"</small></div><span class="step-state">"AI / LOCAL"</span></div>
+                <div class="inference-step"><span class="step-number">"03"</span><div><b>"Inspect"</b><small>"Review geometry and provenance"</small></div><span class="step-state">"EDIT"</span></div>
+                <div class="inference-step"><span class="step-number">"04"</span><div><b>"Export"</b><small>"Mesh and downstream artifacts"</small></div><span class="step-state">"3D"</span></div>
+            </div>
+        </section>
+
+        <section class="section-block compact-section">
+            <div class="section-heading">
+                <div><div class="eyebrow">"BUILT FOR A MODULAR WORKFLOW"</div><h2>"Compute where it makes sense."</h2></div>
+                <p>"The interface stays useful without a server. Demanding stages can opt into local binaries or remote workers when users choose."</p>
+            </div>
+            <div class="runtime-grid">
+                <div><strong>"Browser"</strong><span>"CSR · WASM · Web Workers"</span><p>"Capture intake, metadata, projects, previews and bounded reconstruction."</p></div>
+                <div><strong>"Local"</strong><span>"Rust · CLI · GPU"</span><p>"Large datasets, native acceleration, reproducible batch jobs and offline workflows."</p></div>
+                <div><strong>"Remote"</strong><span>"Optional API · Workers"</span><p>"Heavy MVS and high-end inference with explicit transfer, consent and retention."</p></div>
+            </div>
+        </section>
+
+        <section class="final-cta">
+            <div><div class="eyebrow">"START WITH YOUR CAPTURE"</div><h2>"Your images. Your models. Your machine."</h2><p>"Create a local project and explore the application foundation."</p></div>
+            <button class="button button-primary button-large" on:click=move |_| set_page.set(Page::Studio)>"Launch Studio ↗"</button>
+        </section>
+        <p class="implementation-note">{format!("The runtime contract declares {output_count} distinct output families. This is a UI foundation; reconstruction algorithms and live 3D rendering are not yet connected.")}</p>
+    }
+}
+
+#[component]
+fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
+    let (project_name, set_project_name) = signal("Untitled capture".to_string());
+    let (capture_names, set_capture_names) = signal(Vec::<String>::new());
+    let (model_names, set_model_names) = signal(Vec::<String>::new());
+    let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
+    let (mask_json, set_mask_json) = signal(
+        r#"{
+  "width": 5,
+  "height": 5,
+  "pixels": [
+    false, false, true, false, false,
+    false, true, true, true, false,
+    true, true, true, true, true,
+    false, true, true, true, false,
+    false, false, true, false, false
+  ]
+}"#
+        .to_string(),
+    );
+    let (relief_depth, set_relief_depth) = signal("0.2".to_string());
+    let (relief_status, set_relief_status) = signal(None::<String>);
+    let (relief_download, set_relief_download) = signal(None::<ReliefDownload>);
+    let (relief_mesh, set_relief_mesh) = signal(None::<TriangleMesh>);
+    let (relief_yaw, set_relief_yaw) = signal(28.0_f64);
+
+    let on_captures_changed = move |event: Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let names = (0..files.length())
+            .filter_map(|index| files.item(index))
+            .map(|file| file.name())
+            .collect::<Vec<_>>();
+        set_capture_names.set(names);
+    };
+    let on_models_changed = move |event: Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let names = (0..files.length())
+            .filter_map(|index| files.item(index))
+            .map(|file| file.name())
+            .collect::<Vec<_>>();
+        set_model_names.set(names);
+    };
+    let on_generate_relief = move |_| {
+        set_relief_status.set(Some("Validating mask and generating mesh locally…".into()));
+        let mask = match serde_json::from_str::<BinaryMask>(&mask_json.get()) {
+            Ok(mask) => mask,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Invalid mask JSON: {error}")));
+                return;
+            }
+        };
+        let depth = match relief_depth.get().trim().parse::<f32>() {
+            Ok(depth) => depth,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Invalid extrusion depth: {error}")));
+                return;
+            }
+        };
+        let mesh = match extrude_binary_mask(&mask, depth) {
+            Ok(mesh) => mesh,
+            Err(error) => {
+                set_relief_status.set(Some(format!("Relief generation failed: {error}")));
+                return;
+            }
+        };
+        let obj = mesh.to_obj();
+        let parts = Array::new();
+        parts.push(&JsValue::from_str(&obj));
+        let blob = match Blob::new_with_str_sequence(parts.as_ref()) {
+            Ok(blob) => blob,
+            Err(error) => {
+                set_relief_status.set(Some(format!(
+                    "Could not create the OBJ download: {}",
+                    error
+                        .as_string()
+                        .unwrap_or_else(|| "browser Blob error".into())
+                )));
+                return;
+            }
+        };
+        let url = match Url::create_object_url_with_blob(&blob) {
+            Ok(url) => url,
+            Err(error) => {
+                set_relief_status.set(Some(format!(
+                    "Could not create the OBJ download URL: {}",
+                    error
+                        .as_string()
+                        .unwrap_or_else(|| "browser URL error".into())
+                )));
+                return;
+            }
+        };
+        if let Some(previous) = relief_download.get() {
+            let _ = Url::revoke_object_url(&previous.url);
+        }
+        let vertices = mesh.vertices.len();
+        let triangles = mesh.triangles.len();
+        set_relief_mesh.set(Some(mesh.clone()));
+        set_relief_download.set(Some(ReliefDownload {
+            url,
+            vertices,
+            triangles,
+        }));
+        let preview_message = match render_relief_preview(&mesh, relief_yaw.get()) {
+            Ok(()) => "A projected preview is shown below.".to_string(),
+            Err(error) => format!("Preview unavailable: {error}"),
+        };
+        set_relief_status.set(Some(format!(
+            "Generated {vertices} vertices and {triangles} triangles locally. {preview_message}"
+        )));
+    };
+    let on_relief_yaw_changed = move |event: Event| {
+        let Ok(angle) = event_target_value(&event).parse::<f64>() else {
+            return;
+        };
+        set_relief_yaw.set(angle);
+        if let Some(mesh) = relief_mesh.get() {
+            if let Err(error) = render_relief_preview(&mesh, angle) {
+                set_relief_status.set(Some(format!("Preview update failed: {error}")));
+            }
+        }
+    };
+
+    view! {
+        <section class="studio-shell">
+            <div class="studio-header">
+                <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or try deterministic silhouette relief."</p></div>
+                <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill"><i></i>"LOCAL SESSION"</span></div>
+            </div>
+            <div class="studio-layout">
+                <aside class="studio-sidebar">
+                    <div class="panel-heading"><span>"PROJECT"</span><span class="panel-menu">"•••"</span></div>
+                    <label class="field-label" for="project-name">"Project name"</label>
+                    <input id="project-name" class="text-field" prop:value=move || project_name.get() on:input=move |event| set_project_name.set(event_target_value(&event)) />
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"WORKFLOW"</span><span class="count-label">"01 / 04"</span></div>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())><span class="workflow-index">"01"</span><span><b>"Capture images"</b><small>"Add photos and video frames"</small></span></button>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())><span class="workflow-index">"03"</span><span><b>"Deterministic relief"</b><small>"Binary mask to OBJ mesh"</small></span></button>
+                    <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
+                    <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>
+                    <div class="target-row"><span class="target-dot cloud-dot"></span>"Point cloud"</div>
+                    <div class="target-row"><span class="target-dot splat-dot"></span>"Gaussian splat"</div>
+                </aside>
+
+                <section class="workspace-main">
+                    <div class="workspace-toolbar">
+                        <div class="breadcrumb"><span>"Projects"</span><b>"/"</b><strong>{move || project_name.get()}</strong></div>
+                        <span class="prototype-label">"FOUNDATION PROTOTYPE"</span>
+                    </div>
+                    <div class="workspace-tabs">
+                        <button class:tab-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())>"Capture intake"</button>
+                        <button class:tab-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())>"Reconstruction"</button>
+                        <button class:tab-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())>"Relief tool"</button>
+                    </div>
+                    {move || if workspace_tab.get() == "capture" {
+                        view! {
+                            <div class="intake-area">
+                                <div class="intake-card">
+                                    <div class="upload-symbol">"＋"</div><h2>"Add capture images"</h2>
+                                    <p>"Select overlapping photos of the same subject or scene. Files are read from your browser selection; this prototype does not upload them."</p>
+                                    <label class="button button-primary" for="capture-input">"Choose images"</label>
+                                    <input id="capture-input" class="visually-hidden" type="file" accept="image/*" multiple on:change=on_captures_changed />
+                                    <div class="drop-hint">"JPG · PNG · WEBP · TIFF (decoder support is planned)"</div>
+                                </div>
+                                <div class="asset-list">
+                                    <div class="asset-list-heading"><b>"Capture set"</b><span>{move || format!("{} selected", capture_names.get().len())}</span></div>
+                                    {move || {
+                                        let names = capture_names.get();
+                                        if names.is_empty() {
+                                            view! { <div class="empty-list"><span>"◫"</span><p>"Your selected images will appear here."</p></div> }.into_any()
+                                        } else {
+                                            view! { <ul class="file-list">{names.into_iter().map(|name| view! { <li><span class="file-type">"IMG"</span><span>{name}</span></li> }).collect_view()}</ul> }.into_any()
+                                        }
+                                    }}
+                                </div>
+                            </div>
+                        }.into_any()
+                    } else if workspace_tab.get() == "reconstruct" {
+                        view! {
+                            <div class="reconstruction-area">
+                                <div class="reconstruction-choice"><span class="choice-number">"01"</span><div><h3>"Multi-view photogrammetry"</h3><p>"Recover camera positions and scene geometry from overlapping photos. The first pipeline establishes sparse camera calibration before dense reconstruction."</p></div><span class="choice-status">"PLANNED"</span></div>
+                                <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
+                                <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"IMPLEMENTED / 2.5D"</span></div>
+                                <div class="notice-box"><strong>"Reconstruction engines are not connected yet."</strong><span>"The deterministic relief tool is available in the separate Relief tab. SfM/MVS and generative inference remain planned."</span></div>
+                            </div>
+                        }.into_any()
+                    } else {
+                        view! {
+                            <div class="relief-area">
+                                <div class="relief-intro">
+                                    <div class="eyebrow">"LOCAL / NO AI REQUIRED"</div>
+                                    <h2>"Silhouette to 3D relief"</h2>
+                                    <p>"Paste a row-major binary mask. The Rust/WASM core creates a closed, extruded OBJ mesh locally. This adds thickness and boundary walls; it does not predict the real back, top or hidden shape."</p>
+                                </div>
+                                <label class="field-label" for="mask-json">"Binary mask JSON"</label>
+                                <textarea id="mask-json" class="mask-json" rows="12" prop:value=move || mask_json.get() on:input=move |event| set_mask_json.set(event_target_value(&event))></textarea>
+                                <div class="relief-controls">
+                                    <div><label class="field-label" for="relief-depth">"Extrusion depth"</label><input id="relief-depth" class="text-field" type="number" min="0.001" step="0.01" prop:value=move || relief_depth.get() on:input=move |event| set_relief_depth.set(event_target_value(&event)) /></div>
+                                    <button class="button button-primary" on:click=on_generate_relief>"Generate OBJ locally"</button>
+                                </div>
+                                <div class="relief-preview-panel">
+                                    <div class="relief-preview-heading"><strong>"Mesh preview"</strong><span>"PROJECTED / LOCAL"</span></div>
+                                    <canvas id="relief-preview" width="720" height="420" aria-label="Projected preview of generated relief mesh"></canvas>
+                                    <label class="field-label" for="relief-yaw">"Orbit preview"</label>
+                                    <input id="relief-yaw" type="range" min="-180" max="180" step="1" prop:value=move || relief_yaw.get().to_string() on:input=on_relief_yaw_changed />
+                                </div>
+                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. Preview samples up to 12,000 triangles. A sample mask is preloaded."</p>
+                                {move || match relief_status.get() {
+                                    Some(status) => view! { <div class="relief-status">{status}</div> }.into_any(),
+                                    None => view! { <div class="relief-status muted">"Ready for a binary mask."</div> }.into_any(),
+                                }}
+                                {move || match relief_download.get() {
+                                    Some(download) => view! {
+                                        <div class="relief-result">
+                                            <div><strong>{format!("{} vertices · {} triangles", download.vertices, download.triangles)}</strong><small>"Closed OBJ mesh · derived 2.5D geometry"</small></div>
+                                            <a class="button button-secondary" href=download.url download="img2mesh-relief.obj">"Download OBJ"</a>
+                                        </div>
+                                    }.into_any(),
+                                    None => ().into_any(),
+                                }}
+                            </div>
+                        }.into_any()
+                    }}
+                </section>
+
+                <aside class="inspector-sidebar">
+                    <div class="panel-heading"><span>"INSPECTOR"</span><span class="inspector-icon">"⌘"</span></div>
+                    <div class="inspector-group"><span class="inspector-label">"PROJECT STATUS"</span><strong>"Not saved"</strong><p>"This is a temporary browser session. Persistent project storage is a next milestone."</p></div>
+                    <div class="inspector-group"><span class="inspector-label">"SELECTED CAPTURES"</span><div class="inspector-metric">{move || capture_names.get().len()}<small>"images"</small></div></div>
+                    <div class="inspector-group">
+                        <span class="inspector-label">"3D ASSET IMPORT"</span>
+                        <label class="asset-import-button" for="model-input">"＋ Import existing 3D asset"</label>
+                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.ply,.stl,.splat,.spz,.sog,.ksplat" multiple on:change=on_models_changed />
+                        <small class="format-note">"GLB · glTF · OBJ · PLY · STL · SPLAT · SPZ"</small>
+                        <div class="selected-models">{move || model_names.get().into_iter().map(|name| view!{<span>{name}</span>}).collect_view()}</div>
+                    </div>
+                    <div class="inspector-group"><span class="inspector-label">"RUNTIME"</span><div class="runtime-state"><i></i>"Browser only"</div><p>"No API or cloud worker connected."</p></div>
+                    <div class="privacy-note"><span>"◇"</span><div><b>"Local by default"</b><small>"No files are transmitted by this prototype."</small></div></div>
+                </aside>
+            </div>
+            <p class="workspace-disclaimer">"Foundation status: image/model inputs currently list selected file names. Deterministic binary-mask extrusion runs in the shared Rust/WASM core and exports OBJ locally. Project persistence, image decoding, 3D parsing/rendering and photogrammetry remain in progress."</p>
+        </section>
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentationPage {
+    GettingStarted,
+    ProductBrief,
+    Requirements,
+    Architecture,
+    Pipeline,
+    Outputs,
+    SingleImage,
+    ModelRuntime,
+    Geospatial,
+    NativeInterfaces,
+    Roadmap,
+    Lux3dResearch,
+}
+
+impl DocumentationPage {
+    fn title(self) -> &'static str {
+        match self {
+            Self::GettingStarted => "Getting started",
+            Self::ProductBrief => "Product overview",
+            Self::Requirements => "Product requirements",
+            Self::Architecture => "System architecture",
+            Self::Pipeline => "Reconstruction pipeline",
+            Self::Outputs => "3D outputs and formats",
+            Self::SingleImage => "Single-image to 3D",
+            Self::ModelRuntime => "AI model runtime",
+            Self::Geospatial => "Drone and geospatial",
+            Self::NativeInterfaces => "CLI, API and MCP",
+            Self::Roadmap => "Roadmap",
+            Self::Lux3dResearch => "Lux3D research",
+        }
+    }
+
+    fn section(self) -> &'static str {
+        match self {
+            Self::GettingStarted | Self::ProductBrief | Self::Requirements => "START HERE",
+            Self::Architecture | Self::Pipeline | Self::Outputs => "ARCHITECTURE",
+            Self::SingleImage | Self::ModelRuntime => "AI & RECONSTRUCTION",
+            Self::Geospatial | Self::NativeInterfaces => "INTEGRATION",
+            Self::Roadmap | Self::Lux3dResearch => "DELIVERY & RESEARCH",
+        }
+    }
+
+    fn markdown(self) -> &'static str {
+        match self {
+            Self::GettingStarted => include_str!("../../../docs/development/GETTING-STARTED.md"),
+            Self::ProductBrief => include_str!("../../../docs/product/PRODUCT-BRIEF.md"),
+            Self::Requirements => include_str!("../../../docs/product/REQUIREMENTS.md"),
+            Self::Architecture => include_str!("../../../docs/architecture/OVERVIEW.md"),
+            Self::Pipeline => include_str!("../../../docs/architecture/RECONSTRUCTION-PIPELINE.md"),
+            Self::Outputs => include_str!("../../../docs/architecture/OUTPUT-REPRESENTATIONS.md"),
+            Self::SingleImage => include_str!("../../../docs/architecture/SINGLE-IMAGE-TO-3D.md"),
+            Self::ModelRuntime => include_str!("../../../docs/architecture/AI-MODEL-RUNTIME.md"),
+            Self::Geospatial => include_str!("../../../docs/architecture/GEOREFERENCING.md"),
+            Self::NativeInterfaces => include_str!("../../../docs/development/CLI-API-MCP.md"),
+            Self::Roadmap => include_str!("../../../docs/planning/ROADMAP.md"),
+            Self::Lux3dResearch => include_str!("../../../docs/research/LUX3D-TECHNICAL-REVIEW.md"),
+        }
+    }
+}
+
+/// Convert trusted, repository-owned Markdown to HTML for the in-app help reader.
+/// Raw HTML events are emitted as text so source Markdown cannot inject arbitrary DOM.
+fn documentation_html(markdown: &str) -> String {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::Html(raw_html) | Event::InlineHtml(raw_html) => Event::Text(raw_html),
+        other => other,
+    });
+    let mut output = String::new();
+    html::push_html(&mut output, parser);
+    output
+}
+
+#[component]
+fn Documentation(set_page: WriteSignal<Page>) -> impl IntoView {
+    let (selected, set_selected) = signal(DocumentationPage::GettingStarted);
+    let content = move || documentation_html(selected.get().markdown());
+    let page_title = move || selected.get().title();
+    view! {
+        <section class="docs-reader">
+            <header class="docs-reader-header">
+                <div>
+                    <div class="eyebrow">"IMG2MESH / DOCUMENTATION"</div>
+                    <h1>"Documentation"</h1>
+                    <p>"Product guidance, capture workflows, architecture, formats, AI and development references."</p>
+                </div>
+                <button class="button button-secondary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button>
+            </header>
+            <div class="docs-reader-layout">
+                <aside class="docs-reader-sidebar" aria-label="Documentation navigation">
+                    <div class="docs-sidebar-caption">"START HERE"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::GettingStarted on:click=move |_| set_selected.set(DocumentationPage::GettingStarted)>"Getting started"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::ProductBrief on:click=move |_| set_selected.set(DocumentationPage::ProductBrief)>"Product overview"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Requirements on:click=move |_| set_selected.set(DocumentationPage::Requirements)>"Requirements"</button>
+
+                    <div class="docs-sidebar-caption">"ARCHITECTURE"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Architecture on:click=move |_| set_selected.set(DocumentationPage::Architecture)>"System architecture"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Pipeline on:click=move |_| set_selected.set(DocumentationPage::Pipeline)>"Reconstruction pipeline"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Outputs on:click=move |_| set_selected.set(DocumentationPage::Outputs)>"3D outputs and formats"</button>
+
+                    <div class="docs-sidebar-caption">"AI & RECONSTRUCTION"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::SingleImage on:click=move |_| set_selected.set(DocumentationPage::SingleImage)>"Single-image to 3D"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::ModelRuntime on:click=move |_| set_selected.set(DocumentationPage::ModelRuntime)>"AI model runtime"</button>
+
+                    <div class="docs-sidebar-caption">"INTEGRATION"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Geospatial on:click=move |_| set_selected.set(DocumentationPage::Geospatial)>"Drone and geospatial"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::NativeInterfaces on:click=move |_| set_selected.set(DocumentationPage::NativeInterfaces)>"CLI, API and MCP"</button>
+
+                    <div class="docs-sidebar-caption">"DELIVERY & RESEARCH"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Roadmap on:click=move |_| set_selected.set(DocumentationPage::Roadmap)>"Roadmap"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Lux3dResearch on:click=move |_| set_selected.set(DocumentationPage::Lux3dResearch)>"Lux3D research"</button>
+                    <a class="docs-sidebar-external" href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer">"Repository ↗"</a>
+                </aside>
+                <main class="docs-reader-content">
+                    <div class="docs-content-topline">
+                        <span>"REFERENCE / "{move || selected.get().section()}</span>
+                        <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs" target="_blank" rel="noreferrer">"View source ↗"</a>
+                    </div>
+                    <div class="docs-article-header">
+                        <h2>{page_title}</h2>
+                        <span>"Maintained with the source"</span>
+                    </div>
+                    <article class="docs-article" inner_html=content></article>
+                </main>
+            </div>
+            <p class="implementation-note">"This reader embeds selected Markdown sources at build time. The full engineering reference set remains available in the repository docs/ folder."</p>
+        </section>
+    }
+}

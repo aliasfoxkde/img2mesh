@@ -1,0 +1,107 @@
+# Implementation Roadmap
+
+Outcome-based phases. Each phase is delivered in small, testable vertical slices; the roadmap is not a claim that all capabilities already exist.
+
+## Phase 0 — Product and engineering foundation
+
+**Status: documentation and first workspace bootstrap available.**
+
+- Product requirements, user journeys, UX specification, architecture and ADRs.
+- Three typed output families and single-image inferred-geometry policy.
+- Lux3D model/runtime research and drone/geospatial metadata research.
+- Rust workspace and initial contracts/CLI/API/MCP/CSR shell.
+
+**Exit:** clean native and WASM builds; approved schemas, coordinate conventions, dependency/license policy and CI.
+
+## Phase 1 — Browser application, projects and viewer
+
+**Status: in progress.**
+
+- Harden workspace and CI; commit lockfile and build instructions.
+- Build project create/save/reopen/migrate and asset storage (IndexedDB/OPFS).
+- Decode selected images, preserve raw EXIF/XMP and normalize capture metadata.
+- Implement a typed browser viewer adapter and prove GLB mesh + PLY point-cloud rendering.
+- Implement a dedicated Gaussian-splat loader/renderer proof; test SOG/SPZ/PLY format options.
+- Complete responsive landing/docs/studio, accessibility, errors, cancellation and resource indicators.
+
+**Exit:** browser creates, persists and reopens a project, reads capture media locally and renders one fixture of each output representation on documented browser/device classes.
+
+## Phase 2 — Capture QA and project metadata
+
+- Per-image/camera metadata archive, normalized metadata and provenance.
+- Blur/exposure/duplicate detection; camera grouping and overlap/coverage diagnostics.
+- Optional GPS/IMU/RTK/PPK telemetry joins, GCP records and flight-path view.
+- Derived headings, speed, footprints, GSD and quality indicators only when required inputs are present.
+- Explicit CRS, vertical datum, coordinate frame, transform and accuracy.
+
+**Exit:** repeatable capture report with source values, derived estimates and clear uncertainty/accuracy.
+
+## Phase 3 — Sparse reconstruction (SfM)
+
+- Evaluate feature detectors/descriptors and matching.
+- Geometric verification, camera calibration, incremental/global camera solve and bundle adjustment.
+- Use GPS/IMU as optional priors; preserve raw priors and optimized estimates separately.
+- Benchmark a small native/browser envelope against COLMAP reference fixtures.
+
+**Exit:** reproducible sparse scene/camera recovery with measurable reprojection error, pose error, completeness and memory limits.
+
+## Phase 4 — Dense reconstruction and point clouds
+
+- Per-image depth estimation or MVS, depth consistency and filtering.
+- Fusion into dense clouds; estimate normals and confidence.
+- Crop, transform, downsample, outlier filter, chunk and build LOD.
+- PLY/XYZ/PCD first; geospatial formats after CRS correctness.
+
+**Exit:** validated dense point cloud with documented accuracy and resource profile.
+
+## Phase 5 — Surface reconstruction and mesh workflow
+
+- Compare Poisson, ball pivoting, alpha shapes and other surface methods.
+- Topology checks, cleanup, hole repair, smoothing and decimation.
+- UV generation, material/texture projection and bake.
+- GLB/glTF, OBJ/MTL, PLY and STL round-trip fixtures.
+
+**Exit:** surface generation with completeness, topology, deviation and texture quality checks.
+
+## Phase 6 — Single-image-to-3D
+
+- Deterministic mask/silhouette relief and extrusion.
+- Native TripoSR reference baseline and exact preprocessing contract.
+- Browser ONNX/WebGPU experiment with model download, operator, memory and quality matrix.
+- Compare TripoSG and TRELLIS.2 on local/remote backends; review licensing separately.
+- Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
+
+**Exit:** deterministic relief works without AI; one AI model reliably generates full plausible objects on a documented support matrix.
+
+## Phase 7 — Gaussian-splat scene workflow
+
+- Typed Gaussian representation, PLY/SOG/SPZ import and validation.
+- Dedicated viewer/worker loader; culling, transforms, selection and compression diagnostics.
+- Native/remote training/optimization from calibrated images and sparse camera initialization.
+- Browser optimization evaluated separately; rendering does not imply training support.
+
+**Exit:** interoperable splat import/view/edit/export and documented native/remote training path.
+
+## Phase 8 — Geospatial, API, CLI and MCP expansion
+
+- RTK/PPK, GCP adjustment, CRS conversion and residual reports.
+- Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants.
+- Full CLI inspect/import/reconstruct/resume/validate/export commands.
+- Durable Axum API job queue, worker scheduler, progress/cancel and retention.
+- MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
+
+**Exit:** contract-tested native interfaces and validated geospatial deliverables.
+
+## Phase 9 — Production hardening and release
+
+- Cross-platform builds, signing/checksums, SBOM, vulnerability and license audits.
+- Browser/device/a11y tests; memory, throughput and quality benchmarks.
+- Fuzz format parsers, archive handling, project migration and API boundaries.
+- Durable jobs, cancellation/recovery and large-data streaming.
+- Wiki publication, docs audit, release notes and reproducible release rehearsal.
+
+**Exit:** release-grade app with explicit compatibility, quality and limitation statements.
+
+## Global definition of done
+
+Compilation alone is insufficient. Each feature requires user-visible behavior, correct failure handling, tests/fixtures, supported-target evidence, resource measurements, license review, documentation and an updated tracker.

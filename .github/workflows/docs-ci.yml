@@ -1,0 +1,33 @@
+name: Documentation CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  docs:
+    name: Validate documentation
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check local Markdown links
+        run: python3 scripts/check-doc-links.py
+      - name: Check foundation files
+        run: |
+          test -f README.md
+          test -f AGENTS.md
+          test -f docs/README.md
+          test -f docs/product/REQUIREMENTS.md
+          test -f docs/architecture/OVERVIEW.md
+          test -f docs/planning/ROADMAP.md
+          test -f docs/wiki/Home.md

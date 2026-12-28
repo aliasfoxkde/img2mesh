@@ -1,0 +1,68 @@
+# Implementation Tracker
+
+Last updated: 2026-12-27
+
+## Status policy
+
+- **Implemented:** code exists and the relevant automated tests pass.
+- **Validated:** acceptance criteria, output quality, supported environments and performance evidence are recorded.
+- **Planned:** documentation or scaffolding exists, but the user-facing capability is not operational.
+- **Research:** candidate evaluated; no production dependency/integration decision.
+
+## Current implementation branch
+
+`foundation/project-blueprint` — documentation plus the first executable workspace/application foundation. It is not a photogrammetry release.
+
+| Area | Status | Evidence / next step |
+|---|---|---|
+| Product definition and requirements | Drafted | Product brief, requirements, user journeys and UX spec |
+| Architecture and ADRs | Drafted | Rust core/CSR boundary, three output types, AI inference, deployment and coordinate policies |
+| Lux3D research | Documented | `docs/research/LUX3D-TECHNICAL-REVIEW.md`; model contracts, canonical weights, quantization and parity lessons |
+| Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
+| Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
+| Core project contract | Implemented foundation slice | Manifest schema v1, capture/artifact records, typed mesh/cloud/splat metadata, origin/provenance enum, kind consistency and path/reference validation |
+| CLI | Starter implementation | `capabilities`, `init`, `validate`, deterministic `relief` OBJ generation; smoke-test automation pending |
+| HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
+| MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
+| Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
+| Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
+| Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
+| 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
+| Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
+| Point-cloud import/export | Planned | PLY/XYZ/PCD; LAS/LAZ with geospatial validation later |
+| Gaussian-splat import/export | Planned | Gaussian PLY, SOG, SPZ, SPLAT/KSPLAT and glTF evaluation |
+| Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
+| Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
+| Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
+| Single-image deterministic relief | Implemented (mask input + extrusion) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via shared core, browser/WASM, CLI, loopback API and MCP; browser mask segmentation and production WebGL/WebGPU viewer remain planned; current preview is a bounded Canvas2D projection |
+| Single-image AI inference | Research | TripoSR ONNX/WebGPU first browser spike; TripoSG/TRELLIS.2 local/remote comparisons |
+| Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
+| API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
+| Wiki publication | Pending | Source pages under `docs/wiki/`; external Wiki pages still require synchronization |
+| CI | Added, pending run | Rust fmt/tests/clippy/native + WASM compile workflow |
+| GitHub Pages | Workflow added or planned | Repository Pages setting must be switched to GitHub Actions; deployment not yet claimed |
+| Release packaging | Planned | Platform matrix, lockfile, SBOM, checksums, license audit and reproducible builds |
+
+## Next milestone
+
+Complete Phase 1: make CI green, persist/reopen a project, decode and retain selected image assets, implement a typed browser viewer bridge, then render one GLB mesh, one PLY point cloud and one Gaussian-splat fixture through independent adapters.
+
+
+### Latest validation
+
+Commit `3019117d47c8a321a00b47177c604555e50024e1` passed formatting, native workspace tests, Clippy, WASM compile and native binary build in GitHub Actions. Documentation CI also passed. The follow-up typed representation-metadata change is awaiting its own CI run.
+
+
+## Deterministic relief implementation
+
+A pure-Rust binary-mask extrusion operation is now implemented with manifold-edge fixtures for a single pixel and adjacent pixels, input-bound validation and OBJ serialization. The browser Studio accepts mask JSON, creates an OBJ Blob locally and exposes a download link. It is deliberately described as 2.5D derived geometry, not full single-image reconstruction. Browser-side mask creation and actual viewer preview are still outstanding.
+
+
+### Browser relief preview
+
+The deterministic relief tool displays a bounded Canvas2D projected mesh preview with yaw control (up to 12,000 sampled triangles) and a full OBJ download. This is not the production 3D viewer or a replacement for mesh/cloud/splat render adapters.
+
+
+## In-app documentation reader
+
+The CSR Docs screen now embeds 12 checked-in source documents at build time and renders Markdown locally, including tables, task lists and code blocks. Raw HTML Markdown events are treated as text before insertion. This makes the core product/architecture guides available without network access; the complete engineering documentation and Wiki source tree remain in the repository.
