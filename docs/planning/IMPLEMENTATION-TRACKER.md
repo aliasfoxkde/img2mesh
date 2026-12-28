@@ -25,7 +25,7 @@ Last updated: 2026-12-28
 | HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
 | MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
-| Browser project persistence | Implemented foundation slice | IndexedDB database opening, schema v1 with projects/files stores, async request helpers, ProjectSummary/LoadedProject types; UI integration and OPFS asset storage pending |
+| Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations, Studio UI integration with save/load buttons and project status display; OPFS asset storage pending |
 | Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
 | 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
 | Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
@@ -50,7 +50,7 @@ Complete Phase 1: make CI green, persist/reopen a project, decode and retain sel
 
 ### Latest validation
 
-Commit `3019117d47c8a321a00b47177c604555e50024e1` passed formatting, native workspace tests, Clippy, WASM compile and native binary build in GitHub Actions. Documentation CI also passed. The follow-up typed representation-metadata change is awaiting its own CI run.
+Commit `8d59682` (IndexedDB project persistence) passed local validation: `cargo fmt --all`, `cargo test -p img2mesh-core` (19 tests), `cargo clippy -p img2mesh-core --all-targets -- -D warnings`, native binary builds for core/cli/server/mcp, and `cargo check -p img2mesh-web --target wasm32-unknown-unknown`. Workspace-wide validation requires the managed host queue.
 
 
 ## Deterministic relief implementation
