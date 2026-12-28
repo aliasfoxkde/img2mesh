@@ -36,9 +36,9 @@ fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), St
         .dyn_into::<CanvasRenderingContext2d>()
         .map_err(|_| "Canvas returned an unexpected rendering context".to_string())?;
 
-    context.set_fill_style(&JsValue::from_str("#0b1421"));
+    context.set_fill_style_str("#0b1421");
     context.fill_rect(0.0, 0.0, f64::from(WIDTH), f64::from(HEIGHT));
-    context.set_stroke_style(&JsValue::from_str("rgba(139, 181, 230, 0.72)"));
+    context.set_stroke_style_str("rgba(139, 181, 230, 0.72)");
     context.set_line_width(0.8);
 
     if mesh.triangles.is_empty() || mesh.vertices.is_empty() {
@@ -112,7 +112,7 @@ fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), St
         context.line_to(b.0, b.1);
         context.line_to(c.0, c.1);
         context.close_path();
-        context.set_fill_style(&JsValue::from_str("rgba(93, 155, 235, 0.34)"));
+        context.set_fill_style_str("rgba(93, 155, 235, 0.34)");
         context.fill();
         context.stroke();
     }
