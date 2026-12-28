@@ -1,4 +1,5 @@
-use img2mesh_core::RuntimeCapabilities;
+use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
+use pulldown_cmark::{Event, Options, Parser, html};
 use js_sys::Array;
 use leptos::prelude::*;
 use wasm_bindgen::{JsCast, JsValue};
@@ -529,21 +530,137 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentationPage {
+    GettingStarted,
+    ProductBrief,
+    Requirements,
+    Architecture,
+    Pipeline,
+    Outputs,
+    SingleImage,
+    ModelRuntime,
+    Geospatial,
+    NativeInterfaces,
+    Roadmap,
+    Lux3dResearch,
+}
+
+impl DocumentationPage {
+    fn title(self) -> &'static str {
+        match self {
+            Self::GettingStarted => "Getting started",
+            Self::ProductBrief => "Product overview",
+            Self::Requirements => "Product requirements",
+            Self::Architecture => "System architecture",
+            Self::Pipeline => "Reconstruction pipeline",
+            Self::Outputs => "3D outputs and formats",
+            Self::SingleImage => "Single-image to 3D",
+            Self::ModelRuntime => "AI model runtime",
+            Self::Geospatial => "Drone and geospatial",
+            Self::NativeInterfaces => "CLI, API and MCP",
+            Self::Roadmap => "Roadmap",
+            Self::Lux3dResearch => "Lux3D research",
+        }
+    }
+
+    fn section(self) -> &'static str {
+        match self {
+            Self::GettingStarted | Self::ProductBrief | Self::Requirements => "START HERE",
+            Self::Architecture | Self::Pipeline | Self::Outputs => "ARCHITECTURE",
+            Self::SingleImage | Self::ModelRuntime => "AI & RECONSTRUCTION",
+            Self::Geospatial | Self::NativeInterfaces => "INTEGRATION",
+            Self::Roadmap | Self::Lux3dResearch => "DELIVERY & RESEARCH",
+        }
+    }
+
+    fn markdown(self) -> &'static str {
+        match self {
+            Self::GettingStarted => include_str!("../../../docs/development/GETTING-STARTED.md"),
+            Self::ProductBrief => include_str!("../../../docs/product/PRODUCT-BRIEF.md"),
+            Self::Requirements => include_str!("../../../docs/product/REQUIREMENTS.md"),
+            Self::Architecture => include_str!("../../../docs/architecture/OVERVIEW.md"),
+            Self::Pipeline => include_str!("../../../docs/architecture/RECONSTRUCTION-PIPELINE.md"),
+            Self::Outputs => include_str!("../../../docs/architecture/OUTPUT-REPRESENTATIONS.md"),
+            Self::SingleImage => include_str!("../../../docs/architecture/SINGLE-IMAGE-TO-3D.md"),
+            Self::ModelRuntime => include_str!("../../../docs/architecture/AI-MODEL-RUNTIME.md"),
+            Self::Geospatial => include_str!("../../../docs/architecture/GEOREFERENCING.md"),
+            Self::NativeInterfaces => include_str!("../../../docs/development/CLI-API-MCP.md"),
+            Self::Roadmap => include_str!("../../../docs/planning/ROADMAP.md"),
+            Self::Lux3dResearch => include_str!("../../../docs/research/LUX3D-TECHNICAL-REVIEW.md"),
+        }
+    }
+}
+
+/// Convert trusted, repository-owned Markdown to HTML for the in-app help reader.
+/// Raw HTML events are emitted as text so source Markdown cannot inject arbitrary DOM.
+fn documentation_html(markdown: &str) -> String {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let parser = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::Html(raw_html) | Event::InlineHtml(raw_html) => Event::Text(raw_html),
+        other => other,
+    });
+    let mut output = String::new();
+    html::push_html(&mut output, parser);
+    output
+}
+
 #[component]
 fn Documentation(set_page: WriteSignal<Page>) -> impl IntoView {
+    let (selected, set_selected) = signal(DocumentationPage::GettingStarted);
+    let content = move || documentation_html(selected.get().markdown());
+    let page_title = move || selected.get().title();
     view! {
-        <section class="docs-page">
-            <div class="eyebrow">"DOCUMENTATION"</div><h1>"Build, reconstruct, understand."</h1>
-            <p class="docs-lead">"Technical and user documentation is maintained alongside the source so architecture, implementation and product behavior stay aligned."</p>
-            <div class="docs-grid">
-                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/product" target="_blank" rel="noreferrer"><span>"01"</span><h2>"Product & UX"</h2><p>"Product brief, requirements, workflows and application design."</p><b>"Browse product docs ↗"</b></a>
-                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/architecture" target="_blank" rel="noreferrer"><span>"02"</span><h2>"Architecture"</h2><p>"Rust workspace, pipeline, outputs, AI runtime, geospatial and deployment."</p><b>"Browse architecture ↗"</b></a>
-                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/research" target="_blank" rel="noreferrer"><span>"03"</span><h2>"Research"</h2><p>"Photogrammetry engines, AI models, format choices and reference reviews."</p><b>"Browse research ↗"</b></a>
-                <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs/planning" target="_blank" rel="noreferrer"><span>"04"</span><h2>"Roadmap & delivery"</h2><p>"Milestones, quality gates, test strategy and agent handoff."</p><b>"Browse planning ↗"</b></a>
-                <a href="https://github.com/aliasfoxkde/img2mesh/wiki" target="_blank" rel="noreferrer"><span>"05"</span><h2>"GitHub Wiki"</h2><p>"User-facing setup, capture guides, workflows and output formats."</p><b>"Open Wiki ↗"</b></a>
-                <a href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer"><span>"06"</span><h2>"Contributing"</h2><p>"Source code, issues, discussions, security and contribution guidelines."</p><b>"Open repository ↗"</b></a>
+        <section class="docs-reader">
+            <header class="docs-reader-header">
+                <div>
+                    <div class="eyebrow">"IMG2MESH / DOCUMENTATION"</div>
+                    <h1>"Documentation"</h1>
+                    <p>"Product guidance, capture workflows, architecture, formats, AI and development references."</p>
+                </div>
+                <button class="button button-secondary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button>
+            </header>
+            <div class="docs-reader-layout">
+                <aside class="docs-reader-sidebar" aria-label="Documentation navigation">
+                    <div class="docs-sidebar-caption">"START HERE"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::GettingStarted on:click=move |_| set_selected.set(DocumentationPage::GettingStarted)>"Getting started"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::ProductBrief on:click=move |_| set_selected.set(DocumentationPage::ProductBrief)>"Product overview"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Requirements on:click=move |_| set_selected.set(DocumentationPage::Requirements)>"Requirements"</button>
+
+                    <div class="docs-sidebar-caption">"ARCHITECTURE"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Architecture on:click=move |_| set_selected.set(DocumentationPage::Architecture)>"System architecture"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Pipeline on:click=move |_| set_selected.set(DocumentationPage::Pipeline)>"Reconstruction pipeline"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Outputs on:click=move |_| set_selected.set(DocumentationPage::Outputs)>"3D outputs and formats"</button>
+
+                    <div class="docs-sidebar-caption">"AI & RECONSTRUCTION"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::SingleImage on:click=move |_| set_selected.set(DocumentationPage::SingleImage)>"Single-image to 3D"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::ModelRuntime on:click=move |_| set_selected.set(DocumentationPage::ModelRuntime)>"AI model runtime"</button>
+
+                    <div class="docs-sidebar-caption">"INTEGRATION"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Geospatial on:click=move |_| set_selected.set(DocumentationPage::Geospatial)>"Drone and geospatial"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::NativeInterfaces on:click=move |_| set_selected.set(DocumentationPage::NativeInterfaces)>"CLI, API and MCP"</button>
+
+                    <div class="docs-sidebar-caption">"DELIVERY & RESEARCH"</div>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Roadmap on:click=move |_| set_selected.set(DocumentationPage::Roadmap)>"Roadmap"</button>
+                    <button class:doc-active=move || selected.get() == DocumentationPage::Lux3dResearch on:click=move |_| set_selected.set(DocumentationPage::Lux3dResearch)>"Lux3D research"</button>
+                    <a class="docs-sidebar-external" href="https://github.com/aliasfoxkde/img2mesh" target="_blank" rel="noreferrer">"Repository ↗"</a>
+                </aside>
+                <main class="docs-reader-content">
+                    <div class="docs-content-topline">
+                        <span>"REFERENCE / "{move || selected.get().section()}</span>
+                        <a href="https://github.com/aliasfoxkde/img2mesh/tree/foundation/project-blueprint/docs" target="_blank" rel="noreferrer">"View source ↗"</a>
+                    </div>
+                    <div class="docs-article-header">
+                        <h2>{page_title}</h2>
+                        <span>"Maintained with the source"</span>
+                    </div>
+                    <article class="docs-article" inner_html=content></article>
+                </main>
             </div>
-            <div class="docs-callout"><div><b>"Want to explore the interface?"</b><p>"The Studio foundation is available now; reconstruction functionality is being developed in phases."</p></div><button class="button button-primary" on:click=move |_| set_page.set(Page::Studio)>"Open Studio"</button></div>
+            <p class="implementation-note">"This reader embeds selected Markdown sources at build time. The full engineering reference set remains available in the repository docs/ folder."</p>
         </section>
     }
 }

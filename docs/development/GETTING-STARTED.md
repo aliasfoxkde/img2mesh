@@ -73,3 +73,6 @@ Configure that executable as a stdio MCP server in your MCP client.
 Open **Studio → Relief tool**. The sample 5 × 5 binary mask is preloaded. Select a positive extrusion depth, then choose **Generate OBJ locally** and download the result and inspect its projected preview using the yaw slider. Replace the JSON with your own row-major `pixels` array (`true` = foreground). Masks are limited to 512 × 512 pixels.
 
 This is 2.5D silhouette extrusion, not full hidden-surface reconstruction. Automatic image masking, project save/reopen and the 3D preview are not yet implemented.
+
+
+The application **Documentation** tab now has an in-app reader for 12 curated product, architecture, setup, AI, geospatial, API/MCP, roadmap and research source documents. It embeds Markdown from the repository at build time, so the selected pages are available offline.

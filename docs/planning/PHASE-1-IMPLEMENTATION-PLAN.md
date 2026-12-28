@@ -77,3 +77,8 @@ The Studio now invokes the shared core directly in WASM: users can paste a bound
 
 
 The relief tab now includes a bounded projected Canvas2D mesh preview with a yaw slider. Preview rendering samples at most 12,000 triangles; OBJ export retains the complete generated mesh. This is intentionally a small proof, not the production WebGL/WebGPU viewer.
+
+
+## In-app documentation
+
+The Docs screen renders a curated 12-document Markdown set from repository source files at compile time, with responsive section navigation. This is an offline-capable reader, not a separate docs server. The full docs tree remains canonical.

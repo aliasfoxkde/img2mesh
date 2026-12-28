@@ -160,3 +160,8 @@ GitHub Pages is the canonical static CSR target. Pages deployment requires the r
 ## License
 
 Original img2mesh code and documentation are intended to use MIT. Third-party packages, models, weights, codecs, assets and sample datasets retain their own terms. See [LICENSE](LICENSE) and the per-model/dependency inventory before redistribution.
+
+
+## In-app documentation
+
+The CSR application includes an offline-capable documentation reader that embeds selected Markdown source pages at build time. It provides navigation for product requirements, getting started, architecture, reconstruction pipeline, all three output representations, single-image-to-3D, model runtime, drone/geospatial workflows, CLI/API/MCP, roadmap and the Lux3D technical review. The full source reference remains in `docs/`; the separate GitHub Wiki pages are kept in `docs/wiki/`.

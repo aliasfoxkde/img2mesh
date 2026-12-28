@@ -16,6 +16,7 @@ img2mesh-core.workspace = true
 leptos.workspace = true
 serde_json.workspace = true
 js-sys.workspace = true
+pulldown-cmark.workspace = true
 console_error_panic_hook.workspace = true
 wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = ["Blob", "Url", "CanvasRenderingContext2d", "HtmlCanvasElement", "Document", "Window", "Element"] }

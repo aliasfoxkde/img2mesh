@@ -24,7 +24,7 @@ Last updated: 2026-12-27
 | CLI | Starter implementation | `capabilities`, `init`, `validate`, deterministic `relief` OBJ generation; smoke-test automation pending |
 | HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
 | MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
-| Leptos CSR UI | Starter implementation | Landing, docs navigation, Studio shell, local file-selection name preview, and local WASM binary-mask relief-to-OBJ workflow with bounded Canvas2D projection preview and yaw control |
+| Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
 | Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
 | Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
 | 3D viewer | Research / planned | Three.js mesh/cloud; independent splat viewer adapter candidate; no viewer code connected yet |
@@ -61,3 +61,8 @@ A pure-Rust binary-mask extrusion operation is now implemented with manifold-edg
 ### Browser relief preview
 
 The deterministic relief tool displays a bounded Canvas2D projected mesh preview with yaw control (up to 12,000 sampled triangles) and a full OBJ download. This is not the production 3D viewer or a replacement for mesh/cloud/splat render adapters.
+
+
+## In-app documentation reader
+
+The CSR Docs screen now embeds 12 checked-in source documents at build time and renders Markdown locally, including tables, task lists and code blocks. Raw HTML Markdown events are treated as text before insertion. This makes the core product/architecture guides available without network access; the complete engineering documentation and Wiki source tree remain in the repository.
