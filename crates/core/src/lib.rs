@@ -6,6 +6,7 @@
 pub mod image_decode;
 pub mod project;
 pub mod relief;
+pub mod viewer;
 
 pub use project::{
     ArchiveFile, ProjectArchive, ProjectArchiveError, build_project_archive, content_hash,

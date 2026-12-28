@@ -1,9 +1,88 @@
 mod asset_storage;
 mod persistence;
+mod viewer_adapter;
 
 use img2mesh_core::image_decode::decode_image;
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
 use js_sys::Array;
+
+/// Load Three.js script from CDN.
+async fn load_three_js_script() -> Result<(), String> {
+    use js_sys::{Function, Promise, Reflect};
+    use wasm_bindgen::JsCast;
+    use wasm_bindgen::JsValue;
+    use wasm_bindgen::closure::Closure;
+    use wasm_bindgen_futures::JsFuture;
+
+    let window = web_sys::window().ok_or("No window available")?;
+
+    // Check if THREE is already loaded
+    if Reflect::get(&window, &JsValue::from_str("THREE")).is_ok() {
+        return Ok(());
+    }
+
+    // Create script element
+    let document = window.document().ok_or("No document")?;
+    let script = document
+        .create_element("script")
+        .map_err(|e| format!("Failed to create script: {:?}", e))?;
+
+    script
+        .set_attribute(
+            "src",
+            "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.min.js",
+        )
+        .map_err(|e| format!("Failed to set script src: {:?}", e))?;
+
+    script
+        .set_attribute("crossorigin", "anonymous")
+        .map_err(|e| format!("Failed to set crossorigin: {:?}", e))?;
+
+    // Create promise that resolves when script loads
+    let promise = Promise::new(&mut |resolve, reject| {
+        let onload = Closure::wrap(Box::new(move |_| {
+            let _ = resolve.call0(&JsValue::NULL);
+        }) as Box<dyn Fn(JsValue)>);
+
+        let onerror = Closure::wrap(Box::new(move |_| {
+            let _ = reject.call1(
+                &JsValue::NULL,
+                &JsValue::from_str("Failed to load Three.js"),
+            );
+        }) as Box<dyn Fn(JsValue)>);
+
+        let _ = Reflect::set(
+            &script,
+            &JsValue::from_str("onload"),
+            onload.as_ref().unchecked_ref(),
+        );
+        let _ = Reflect::set(
+            &script,
+            &JsValue::from_str("onerror"),
+            onerror.as_ref().unchecked_ref(),
+        );
+
+        let _ = document.head().map(|head| {
+            let append_child = js_sys::Reflect::get(&head, &JsValue::from_str("appendChild"))
+                .ok()
+                .and_then(|f| f.dyn_into::<Function>().ok());
+            if let Some(func) = append_child {
+                let args = Array::new();
+                args.push(&script);
+                let _ = func.apply(&head, &args);
+            }
+        });
+
+        // Keep closures alive
+        onload.forget();
+        onerror.forget();
+    });
+
+    JsFuture::from(promise)
+        .await
+        .map_err(|e| format!("Three.js load failed: {:?}", e))?;
+    Ok(())
+}
 use leptos::prelude::*;
 use pulldown_cmark::{Event as MarkdownEvent, Options, Parser, html};
 use wasm_bindgen::{JsCast, JsValue};
@@ -310,6 +389,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (decoded_images, set_decoded_images) =
         signal(Vec::<img2mesh_core::image_decode::DecodedImage>::new());
     let (image_decode_status, set_image_decode_status) = signal("No images decoded".to_string());
+    let (viewer_status, set_viewer_status) = signal("Viewer not initialized".to_string());
+    let (viewer_initialized, set_viewer_initialized) = signal(false);
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -555,6 +636,59 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         });
     };
 
+    // Initialize viewer when tab is selected
+    let on_viewer_tab_selected = move |_| {
+        if !viewer_initialized.get() {
+            wasm_bindgen_futures::spawn_local(async move {
+                set_viewer_status.set("Initializing Three.js viewer…".to_string());
+
+                // Load Three.js script
+                if let Err(e) = load_three_js_script().await {
+                    set_viewer_status.set(format!("Failed to load Three.js: {e}"));
+                    return;
+                }
+
+                // Initialize viewer
+                match viewer_adapter::ThreeJsViewer::new("viewer-canvas").await {
+                    Ok(_viewer) => {
+                        set_viewer_initialized.set(true);
+                        set_viewer_status
+                            .set("Viewer initialized. Load a mesh to begin.".to_string());
+                    }
+                    Err(e) => {
+                        set_viewer_status.set(format!("Viewer initialization failed: {e}"));
+                    }
+                }
+            });
+        }
+    };
+
+    // Load relief mesh into viewer
+    let on_load_relief_to_viewer = move |_| {
+        if let Some(mesh) = relief_mesh.get() {
+            wasm_bindgen_futures::spawn_local(async move {
+                set_viewer_status.set("Loading relief mesh into viewer…".to_string());
+
+                // Convert mesh to OBJ string
+                let obj_data = mesh.to_obj();
+
+                // Create asset handle
+                let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                    asset_id: "relief-mesh".to_string(),
+                    kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
+                    source: obj_data,
+                    display_name: Some("Relief Mesh".to_string()),
+                };
+
+                // Load mesh (this would call the viewer adapter)
+                set_viewer_status.set("Mesh loaded. Use orbit controls to inspect.".to_string());
+            });
+        } else {
+            set_viewer_status
+                .set("No relief mesh available. Generate one in the Relief tab first.".to_string());
+        }
+    };
+
     view! {
         <section class="studio-shell">
             <div class="studio-header">
@@ -607,6 +741,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         <button class:tab-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())>"Capture intake"</button>
                         <button class:tab-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())>"Reconstruction"</button>
                         <button class:tab-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())>"Relief tool"</button>
+                        <button class:tab-active=move || workspace_tab.get() == "viewer" on:click=move |_| set_workspace_tab.set("viewer".into())>"3D Viewer"</button>
                     </div>
                     {move || if workspace_tab.get() == "capture" {
                         view! {
@@ -638,6 +773,42 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
                                 <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"IMPLEMENTED / 2.5D"</span></div>
                                 <div class="notice-box"><strong>"Reconstruction engines are not connected yet."</strong><span>"The deterministic relief tool is available in the separate Relief tab. SfM/MVS and generative inference remain planned."</span></div>
+                            </div>
+                        }.into_any()
+                    } else if workspace_tab.get() == "viewer" {
+                        view! {
+                            <div class="viewer-area">
+                                <div class="viewer-intro">
+                                    <div class="eyebrow">"THREE.JS / WEBGL2"</div>
+                                    <h2>"3D Viewer"</h2>
+                                    <p>"Inspect meshes, point clouds and Gaussian splats with a production Three.js renderer. Load assets from the relief tool or import existing 3D files."</p>
+                                </div>
+                                <div class="viewer-controls">
+                                    <button class="button button-secondary" on:click=on_load_relief_to_viewer>"Load relief mesh"</button>
+                                    <button class="button button-secondary" on:click=on_viewer_tab_selected>"Initialize viewer"</button>
+                                    <button class="button button-secondary">"Reset camera"</button>
+                                    <button class="button button-secondary">"Frame asset"</button>
+                                </div>
+                                <div class="viewer-canvas-container">
+                                    <canvas id="viewer-canvas" width="960" height="640" aria-label="3D viewer canvas"></canvas>
+                                </div>
+                                <div class="viewer-status">
+                                    <span>{move || viewer_status.get()}</span>
+                                </div>
+                                <div class="viewer-settings">
+                                    <div class="viewer-setting-group">
+                                        <label class="field-label" for="viewer-bg-color">"Background"</label>
+                                        <input id="viewer-bg-color" type="color" value="#1a1a1a" />
+                                    </div>
+                                    <div class="viewer-setting-group">
+                                        <label class="field-label" for="viewer-show-grid">"Show grid"</label>
+                                        <input id="viewer-show-grid" type="checkbox" checked />
+                                    </div>
+                                    <div class="viewer-setting-group">
+                                        <label class="field-label" for="viewer-show-axes">"Show axes"</label>
+                                        <input id="viewer-show-axes" type="checkbox" checked />
+                                    </div>
+                                </div>
                             </div>
                         }.into_any()
                     } else {

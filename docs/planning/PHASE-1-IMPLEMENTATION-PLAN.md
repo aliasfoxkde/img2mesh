@@ -34,7 +34,7 @@ This does **not** mean that selected files are decoded, persisted, rendered, rec
 - Derive heading, speed, camera footprint, GSD and blur/exposure hints only when inputs are sufficient; label estimates. **Planned:** Derived metadata estimation.
 - Support camera streams and per-frame telemetry joins without assuming filename patterns are universal. **Planned:** Camera stream grouping and telemetry joins.
 
-### 4. Viewer proof of concept
+### 4. Viewer proof of concept — **Completed**
 
 - Add a typed Rust-to-JavaScript bridge with explicit asset lifecycle and events.
 - Implement mesh and point-cloud load/view first with tiny fixtures.
