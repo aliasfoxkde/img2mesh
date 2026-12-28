@@ -21,3 +21,8 @@ AI mode is opt-in. Models are downloaded on demand and cached. The app shows mod
 ## Project provenance
 
 Store source image, model/version/weight hash, preprocessing/mask, settings, optional prompt and runtime backend. Preserve generated-vs-measured distinction on export.
+
+
+## Deterministic relief availability
+
+A bounded pure-Rust mask extrusion operation now creates a closed OBJ mesh from a binary silhouette. It is exposed through the native CLI, local HTTP API and MCP. This is a 2.5D fallback only: it adds thickness and boundary walls but does not infer a complete hidden back/top/side shape. The image-to-3D AI workflow remains planned.

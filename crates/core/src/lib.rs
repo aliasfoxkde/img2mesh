@@ -203,14 +203,14 @@ impl ProjectManifest {
                     artifact.id.clone(),
                 ));
             }
-            if let Some(details) = &artifact.details {
-                if details.kind() != artifact.kind {
-                    return Err(ProjectValidationError::ArtifactDetailsKindMismatch {
-                        artifact_id: artifact.id.clone(),
-                        artifact_kind: artifact.kind,
-                        details_kind: details.kind(),
-                    });
-                }
+            if let Some(details) = &artifact.details
+                && details.kind() != artifact.kind
+            {
+                return Err(ProjectValidationError::ArtifactDetailsKindMismatch {
+                    artifact_id: artifact.id.clone(),
+                    artifact_kind: artifact.kind,
+                    details_kind: details.kind(),
+                });
             }
             let path = artifact.relative_path.as_str();
             if path.trim().is_empty() {

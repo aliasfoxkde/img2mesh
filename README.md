@@ -100,6 +100,9 @@ cargo run -p img2mesh-cli -- init --name "My first capture" --output project.img
 
 # Validate a manifest.
 cargo run -p img2mesh-cli -- validate project.img2mesh.json
+
+# Generate a deterministic 2.5D OBJ relief from a confirmed binary mask.
+cargo run -p img2mesh-cli -- relief --mask examples/masks/rounded-object.json --depth 0.2 --output relief.obj
 ```
 
 ### Optional local HTTP API
@@ -110,7 +113,7 @@ curl http://127.0.0.1:8787/health
 curl http://127.0.0.1:8787/api/v1/capabilities
 ```
 
-The starter server binds to loopback only. It is not a public production API and does not yet process reconstruction jobs.
+The starter server binds to loopback only. It exposes a bounded deterministic silhouette-extrusion endpoint; it is not a public production API and does not yet dispatch SfM/MVS or AI jobs.
 
 ### MCP
 
@@ -118,7 +121,7 @@ The starter server binds to loopback only. It is not a public production API and
 cargo run -p img2mesh-mcp
 ```
 
-Configure the binary as an MCP stdio server in your MCP client. The current tools expose capability discovery and project-manifest validation only.
+Configure the binary as an MCP stdio server in your MCP client. The current tools expose capability discovery, project-manifest validation and bounded deterministic silhouette extrusion.
 
 ## Architecture
 

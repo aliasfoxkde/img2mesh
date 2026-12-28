@@ -21,9 +21,9 @@ Last updated: 2026-12-27
 | Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
 | Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
 | Core project contract | Implemented foundation slice | Manifest schema v1, capture/artifact records, typed mesh/cloud/splat metadata, origin/provenance enum, kind consistency and path/reference validation |
-| CLI | Starter implementation | `capabilities`, `init`, `validate`; smoke-test automation pending |
-| HTTP API | Starter implementation | Loopback health and capability endpoints only |
-| MCP | Starter implementation | `capabilities` and `validate_project_manifest` stdio tools only |
+| CLI | Starter implementation | `capabilities`, `init`, `validate`, deterministic `relief` OBJ generation; smoke-test automation pending |
+| HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
+| MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, docs navigation, Studio shell and local file-selection name preview |
 | Browser project persistence | Planned | IndexedDB/OPFS, project migration and asset archive |
 | Image decode and metadata | Planned | Safe decoding, raw EXIF/XMP archive and normalized/derived metadata |
@@ -34,7 +34,7 @@ Last updated: 2026-12-27
 | Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
-| Single-image deterministic relief | Planned | Silhouette/mask extrusion and depth relief |
+| Single-image deterministic relief | Implemented (core interfaces) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via core, CLI, loopback API and MCP; browser mask creation/viewer still planned |
 | Single-image AI inference | Research | TripoSR ONNX/WebGPU first browser spike; TripoSG/TRELLIS.2 local/remote comparisons |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
 | API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
@@ -51,3 +51,8 @@ Complete Phase 1: make CI green, persist/reopen a project, decode and retain sel
 ### Latest validation
 
 Commit `3019117d47c8a321a00b47177c604555e50024e1` passed formatting, native workspace tests, Clippy, WASM compile and native binary build in GitHub Actions. Documentation CI also passed. The follow-up typed representation-metadata change is awaiting its own CI run.
+
+
+## Deterministic relief implementation
+
+A pure-Rust binary-mask extrusion operation is now implemented with manifold-edge fixtures for a single pixel and adjacent pixels, input-bound validation and OBJ serialization. It is deliberately described as 2.5D derived geometry, not full single-image reconstruction. Browser-side mask creation and actual viewer preview are still outstanding.

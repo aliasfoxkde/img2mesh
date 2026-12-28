@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fmt::Write as _;
 use thiserror::Error;
 
-const MAX_MASK_PIXELS: usize = 16_777_216;
+pub const MAX_MASK_PIXELS: usize = 262_144;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BinaryMask {
@@ -47,6 +47,8 @@ pub enum ReliefError {
     EmptyDimensions,
     #[error("mask dimensions do not match the number of pixels")]
     PixelCountMismatch,
+    #[error("mask does not contain any foreground pixels")]
+    EmptyMask,
     #[error("mask exceeds the maximum supported pixel count of {MAX_MASK_PIXELS}")]
     TooManyPixels,
     #[error("extrusion depth must be finite and greater than zero")]
@@ -55,36 +57,35 @@ pub enum ReliefError {
     TooManyVertices,
 }
 
-fn add_vertex(
-    mesh: &mut TriangleMesh,
-    vertices: &mut HashMap<(u32, u32, u8), u32>,
-    x: u32,
-    y: u32,
-    layer: u8,
+struct MeshBuilder {
+    mesh: TriangleMesh,
+    vertex_map: HashMap<(u32, u32, u8), u32>,
     width: u32,
     height: u32,
     depth: f32,
-) -> Result<u32, ReliefError> {
-    let key = (x, y, layer);
-    if let Some(index) = vertices.get(&key) {
-        return Ok(*index);
+}
+impl MeshBuilder {
+    fn vertex(&mut self, x: u32, y: u32, layer: u8) -> Result<u32, ReliefError> {
+        let key = (x, y, layer);
+        if let Some(index) = self.vertex_map.get(&key) {
+            return Ok(*index);
+        }
+        let index = u32::try_from(self.mesh.vertices.len())
+            .map_err(|_| ReliefError::TooManyVertices)?;
+        let z = if layer == 1 { self.depth * 0.5 } else { -self.depth * 0.5 };
+        self.mesh.vertices.push([
+            x as f32 - self.width as f32 * 0.5,
+            self.height as f32 * 0.5 - y as f32,
+            z,
+        ]);
+        self.vertex_map.insert(key, index);
+        Ok(index)
     }
 
-    let index =
-        u32::try_from(mesh.vertices.len()).map_err(|_| ReliefError::TooManyVertices)?;
-    let z = if layer == 1 { depth * 0.5 } else { -depth * 0.5 };
-    mesh.vertices.push([
-        x as f32 - width as f32 * 0.5,
-        height as f32 * 0.5 - y as f32,
-        z,
-    ]);
-    vertices.insert(key, index);
-    Ok(index)
-}
-
-fn add_quad(mesh: &mut TriangleMesh, a: u32, b: u32, c: u32, d: u32) {
-    mesh.triangles.push([a, b, c]);
-    mesh.triangles.push([a, c, d]);
+    fn quad(&mut self, a: u32, b: u32, c: u32, d: u32) {
+        self.mesh.triangles.push([a, b, c]);
+        self.mesh.triangles.push([a, c, d]);
+    }
 }
 
 /// Extrude a row-major binary silhouette into a closed, flat-shaded surface.
@@ -114,17 +115,22 @@ pub fn extrude_binary_mask(
     }
 
     let foreground_count = mask.pixels.iter().filter(|pixel| **pixel).count();
-    if foreground_count > u32::MAX as usize / 8 {
-        return Err(ReliefError::TooManyVertices);
+    if foreground_count == 0 {
+        return Err(ReliefError::EmptyMask);
     }
 
-    let mut mesh = TriangleMesh {
-        vertices: Vec::with_capacity(foreground_count.min(1_000_000) * 4),
-        triangles: Vec::with_capacity(foreground_count.min(1_000_000) * 12),
-    };
-    let mut vertex_map = HashMap::with_capacity(foreground_count.min(1_000_000) * 8);
     let width = mask.width;
     let height = mask.height;
+    let mut builder = MeshBuilder {
+        mesh: TriangleMesh {
+            vertices: Vec::with_capacity(foreground_count.min(1_000_000) * 4),
+            triangles: Vec::with_capacity(foreground_count.min(1_000_000) * 12),
+        },
+        vertex_map: HashMap::with_capacity(foreground_count.min(1_000_000) * 8),
+        width,
+        height,
+        depth,
+    };
 
     for y in 0..height {
         for x in 0..width {
@@ -133,55 +139,35 @@ pub fn extrude_binary_mask(
                 continue;
             }
 
-            let tl_top = add_vertex(&mut mesh, &mut vertex_map, x, y, 1, width, height, depth)?;
+            let tl_top = builder.vertex(x, y, 1)?;
             let tr_top =
-                add_vertex(&mut mesh, &mut vertex_map, x + 1, y, 1, width, height, depth)?;
-            let br_top = add_vertex(
-                &mut mesh,
-                &mut vertex_map,
-                x + 1,
-                y + 1,
-                1,
-                width,
-                height,
-                depth,
-            )?;
+                builder.vertex(x + 1, y, 1)?;
+            let br_top = builder.vertex(x + 1, y + 1, 1)?;
             let bl_top =
-                add_vertex(&mut mesh, &mut vertex_map, x, y + 1, 1, width, height, depth)?;
+                builder.vertex(x, y + 1, 1)?;
 
             let tl_bottom =
-                add_vertex(&mut mesh, &mut vertex_map, x, y, 0, width, height, depth)?;
+                builder.vertex(x, y, 0)?;
             let tr_bottom =
-                add_vertex(&mut mesh, &mut vertex_map, x + 1, y, 0, width, height, depth)?;
-            let br_bottom = add_vertex(
-                &mut mesh,
-                &mut vertex_map,
-                x + 1,
-                y + 1,
-                0,
-                width,
-                height,
-                depth,
-            )?;
+                builder.vertex(x + 1, y, 0)?;
+            let br_bottom = builder.vertex(x + 1, y + 1, 0)?;
             let bl_bottom =
-                add_vertex(&mut mesh, &mut vertex_map, x, y + 1, 0, width, height, depth)?;
+                builder.vertex(x, y + 1, 0)?;
 
             // Top (+Z) and bottom (-Z) faces.
-            mesh.triangles
+            builder.mesh.triangles
                 .push([bl_top, br_top, tr_top]);
-            mesh.triangles
+            builder.mesh.triangles
                 .push([bl_top, tr_top, tl_top]);
-            mesh.triangles
+            builder.mesh.triangles
                 .push([bl_bottom, tr_bottom, br_bottom]);
-            mesh.triangles
+            builder.mesh.triangles
                 .push([bl_bottom, tl_bottom, tr_bottom]);
 
             // Add walls only along the foreground silhouette boundary.
             let has_left = x > 0 && mask.pixels[(y * width + (x - 1)) as usize];
             if !has_left {
-                add_quad(
-                    &mut mesh,
-                    tl_top,
+                builder.quad(tl_top,
                     tl_bottom,
                     bl_bottom,
                     bl_top,
@@ -191,9 +177,7 @@ pub fn extrude_binary_mask(
             let has_right =
                 x + 1 < width && mask.pixels[(y * width + (x + 1)) as usize];
             if !has_right {
-                add_quad(
-                    &mut mesh,
-                    tr_top,
+                builder.quad(tr_top,
                     br_top,
                     br_bottom,
                     tr_bottom,
@@ -202,9 +186,7 @@ pub fn extrude_binary_mask(
 
             let has_top = y > 0 && mask.pixels[((y - 1) * width + x) as usize];
             if !has_top {
-                add_quad(
-                    &mut mesh,
-                    tl_top,
+                builder.quad(tl_top,
                     tr_top,
                     tr_bottom,
                     tl_bottom,
@@ -214,9 +196,7 @@ pub fn extrude_binary_mask(
             let has_bottom =
                 y + 1 < height && mask.pixels[((y + 1) * width + x) as usize];
             if !has_bottom {
-                add_quad(
-                    &mut mesh,
-                    bl_top,
+                builder.quad(bl_top,
                     bl_bottom,
                     br_bottom,
                     br_top,
@@ -225,11 +205,11 @@ pub fn extrude_binary_mask(
         }
     }
 
-    if mesh.triangles.is_empty() {
-        return Err(ReliefError::PixelCountMismatch);
+    if builder.mesh.triangles.is_empty() {
+        return Err(ReliefError::EmptyMask);
     }
 
-    Ok(mesh)
+    Ok(builder.mesh)
 }
 
 #[cfg(test)]

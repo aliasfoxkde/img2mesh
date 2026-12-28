@@ -75,3 +75,10 @@ Use licensed/redistributable data across categories, backgrounds and poses. Meas
 6. Mesh export reopens and retains supported texture/material data.
 7. Project records model/weight provenance and user settings.
 8. Quality/resource benchmark accompanies validation.
+
+
+## Deterministic relief implementation status
+
+The deterministic fallback now has a small pure-Rust implementation: `extrude_binary_mask` converts a row-major binary silhouette into a closed prism-like triangle mesh and OBJ. It is available through the CLI, loopback HTTP API and MCP. Inputs are limited to 512 × 512; the user must already have a foreground mask.
+
+This operation supplies thickness and side walls but **does not infer the true back, top or hidden shape**. The complete-object requirement remains in the generative AI track and is not marked implemented.

@@ -1,4 +1,4 @@
-use img2mesh_core::{ProjectManifest, RuntimeCapabilities};
+use img2mesh_core::{BinaryMask, ProjectManifest, RuntimeCapabilities, extrude_binary_mask};
 use rmcp::{
     ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_router, transport::stdio,
 };
@@ -7,6 +7,18 @@ use rmcp::{
 struct ValidateManifestArgs {
     /// Complete JSON contents of a project manifest.
     manifest_json: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct ExtrudeMaskArgs {
+    /// Silhouette width in pixels.
+    width: u32,
+    /// Silhouette height in pixels.
+    height: u32,
+    /// Row-major foreground mask; true marks object pixels.
+    pixels: Vec<bool>,
+    /// Extrusion depth in project-local units.
+    depth: f32,
 }
 
 #[derive(Clone)]
@@ -33,6 +45,19 @@ impl Img2MeshMcp {
             Err(error) => format!("Manifest JSON is invalid: {error}"),
         }
     }
+    #[tool(description = "Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ mesh. This does not infer hidden surfaces.")]
+    fn extrude_mask(&self, Parameters(args): Parameters<ExtrudeMaskArgs>) -> String {
+        let mask = BinaryMask {
+            width: args.width,
+            height: args.height,
+            pixels: args.pixels,
+        };
+        match extrude_binary_mask(&mask, args.depth) {
+            Ok(mesh) => mesh.to_obj(),
+            Err(error) => format!("Relief generation failed: {error}"),
+        }
+    }
+
 }
 
 #[tokio::main]

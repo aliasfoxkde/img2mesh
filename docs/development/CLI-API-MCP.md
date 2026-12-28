@@ -45,3 +45,30 @@ Future tools may expose project inspection, capture QA, safe job submission/stat
 ## Configuration and secrets
 
 Separate public browser settings, native/local config and server-side secrets. Never put inference-provider credentials in CSR bundles. Document env names, defaults, precedence and redaction when provider adapters are implemented.
+
+
+## Deterministic silhouette relief
+
+The core now includes `extrude_binary_mask`, a bounded pure-Rust operation that converts a user-confirmed boolean foreground mask into a closed prism-like triangle mesh and a single-file OBJ representation. This is **2.5D relief**, not AI hidden-surface inference or photogrammetry.
+
+- Maximum input: 262,144 pixels (512 × 512).
+- The mask is row-major; `true` means foreground.
+- Extrusion depth must be finite and greater than zero.
+- Empty, oversized, malformed and dimension-mismatched masks are rejected.
+- Source image segmentation/masking is not yet implemented; the mask must be supplied by the user or another tool.
+
+CLI example:
+
+```bash
+cargo run -p img2mesh-cli -- relief --mask examples/masks/rounded-object.json --depth 0.2 --output relief.obj
+```
+
+HTTP example (loopback API):
+
+```bash
+curl -X POST http://127.0.0.1:8787/api/v1/relief \
+  -H 'content-type: application/json' \
+  --data-binary @examples/masks/rounded-object-request.json
+```
+
+The response includes OBJ content, vertex/triangle counts and `geometry_origin: derived`. MCP exposes the same operation as `extrude_mask`, returning OBJ text. None of these interfaces upload or infer image content.
