@@ -64,3 +64,8 @@ This does **not** mean that selected files are decoded, persisted, rendered, rec
 ## Deferred
 
 SfM, MVS, single-image model inference, production mesh processing, Gaussian-splat optimization/training, LAS/LAZ, geospatial adjustment and remote workers remain later roadmap phases. Do not make Phase 1 depend on them.
+
+
+## Additional core-contract work completed
+
+The project manifest now supports separate typed metadata for mesh, point-cloud and Gaussian-splat artifacts and validates that the metadata variant matches the declared artifact kind. Tests cover mismatched variants and a valid Gaussian-splat artifact. This does not parse or store geometry bytes.

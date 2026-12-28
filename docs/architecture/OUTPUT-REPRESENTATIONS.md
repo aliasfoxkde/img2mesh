@@ -33,3 +33,14 @@ A project may contain sparse cloud, dense cloud, mesh and splat results simultan
 ## Coordinate and unit policy
 
 Define project right-handed frame, up axis, handedness, length unit, camera convention and transform storage before implementation. Geospatial projects also store CRS (EPSG/authority or PROJ/WKT), horizontal units, vertical datum and local origin. Never silently flip axes, change scale or reinterpret ellipsoidal heights as orthometric.
+
+
+## Implemented project contract (foundation slice)
+
+The shared Rust core now includes a tagged `ArtifactDetails` enum with independent metadata structures:
+
+- `MeshDetails`: vertex/triangle counts, normals, UVs, materials, textures and optional watertight status.
+- `PointCloudDetails`: point count, RGB/normals/intensity/classification flags, CRS and vertical datum.
+- `GaussianSplatDetails`: splat count, spherical-harmonics degree, anisotropic scale/rotation flags, encoding and compression.
+
+A manifest rejects a mismatch between `ArtifactKind` and the associated details variant. This is metadata/manifest validation only; geometry parsing, binary codecs, renderers and exporters remain separate implementation milestones.

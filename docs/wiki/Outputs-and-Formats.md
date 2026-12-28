@@ -17,3 +17,13 @@ Oriented anisotropic Gaussian primitives with opacity, color and optional spheri
 A point cloud has no surface topology by default. A mesh does not retain the same view-dependent appearance representation as splats. A splat cannot be converted to a reliable watertight mesh just by changing an extension.
 
 Format availability will be versioned and documented.
+
+
+## Typed artifact metadata
+
+Project manifests distinguish representation-specific metadata:
+- Mesh: vertex/triangle counts, normal/UV/material/texture availability.
+- Point cloud: point count, color/normal/intensity/classification availability and coordinate reference.
+- Gaussian splat: Gaussian count, SH degree, anisotropic scale/rotation and encoding/compression.
+
+The Rust core validates that metadata type matches the declared artifact type. This does not yet load or render those formats.

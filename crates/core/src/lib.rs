@@ -59,6 +59,61 @@ pub struct ArtifactRecord {
     /// IDs of source captures or upstream artifacts.
     pub source_refs: Vec<String>,
     pub producer: Option<String>,
+    /// Optional typed metadata for the artifact's representation.
+    #[serde(default)]
+    pub details: Option<ArtifactDetails>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MeshDetails {
+    pub vertex_count: u64,
+    pub triangle_count: u64,
+    pub has_vertex_normals: bool,
+    pub has_uvs: bool,
+    pub material_count: u32,
+    pub texture_count: u32,
+    pub is_watertight: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PointCloudDetails {
+    pub point_count: u64,
+    pub has_rgb: bool,
+    pub has_normals: bool,
+    pub has_intensity: bool,
+    pub has_classification: bool,
+    pub crs: Option<String>,
+    pub vertical_datum: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GaussianSplatDetails {
+    pub splat_count: u64,
+    pub spherical_harmonics_degree: Option<u8>,
+    pub has_anisotropic_scale: bool,
+    pub has_rotation: bool,
+    pub encoding: String,
+    pub compression: Option<String>,
+}
+
+/// Representation-specific metadata. These variants deliberately remain distinct:
+/// a point cloud is not a mesh, and Gaussian splats are not ordinary points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "properties", rename_all = "snake_case")]
+pub enum ArtifactDetails {
+    Mesh(MeshDetails),
+    PointCloud(PointCloudDetails),
+    GaussianSplat(GaussianSplatDetails),
+}
+
+impl ArtifactDetails {
+    pub const fn kind(&self) -> ArtifactKind {
+        match self {
+            Self::Mesh(_) => ArtifactKind::Mesh,
+            Self::PointCloud(_) => ArtifactKind::PointCloud,
+            Self::GaussianSplat(_) => ArtifactKind::GaussianSplat,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,6 +198,15 @@ impl ProjectManifest {
                 return Err(ProjectValidationError::InvalidOrDuplicateAssetId(
                     artifact.id.clone(),
                 ));
+            }
+            if let Some(details) = &artifact.details {
+                if details.kind() != artifact.kind {
+                    return Err(ProjectValidationError::ArtifactDetailsKindMismatch {
+                        artifact_id: artifact.id.clone(),
+                        artifact_kind: artifact.kind,
+                        details_kind: details.kind(),
+                    });
+                }
             }
             let path = artifact.relative_path.as_str();
             if path.trim().is_empty() {
@@ -234,6 +298,12 @@ pub enum ProjectValidationError {
     EmptyArtifactPath(String),
     #[error("artifact path is unsafe: {0}")]
     UnsafeArtifactPath(String),
+    #[error("artifact {artifact_id} declares kind {artifact_kind:?} but its details are for {details_kind:?}")]
+    ArtifactDetailsKindMismatch {
+        artifact_id: String,
+        artifact_kind: ArtifactKind,
+        details_kind: ArtifactKind,
+    },
     #[error("artifact {artifact_id} references unknown source {source_id}")]
     UnknownSourceReference {
         artifact_id: String,
@@ -263,6 +333,7 @@ mod tests {
             origin: GeometryOrigin::Imported,
             source_refs: vec![],
             producer: None,
+            details: None,
         });
         assert_eq!(
             manifest.validate(),
@@ -270,6 +341,58 @@ mod tests {
                 "../outside.glb".into()
             ))
         );
+    }
+
+    #[test]
+    fn rejects_representation_details_for_the_wrong_artifact_kind() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.artifacts.push(ArtifactRecord {
+            id: "artifact-1".into(),
+            name: "mismatched".into(),
+            kind: ArtifactKind::PointCloud,
+            format: "ply".into(),
+            relative_path: "artifacts/cloud.ply".into(),
+            origin: GeometryOrigin::Imported,
+            source_refs: vec![],
+            producer: None,
+            details: Some(ArtifactDetails::Mesh(MeshDetails {
+                vertex_count: 8,
+                triangle_count: 12,
+                has_vertex_normals: true,
+                has_uvs: false,
+                material_count: 0,
+                texture_count: 0,
+                is_watertight: Some(true),
+            })),
+        });
+        assert!(matches!(
+            manifest.validate(),
+            Err(ProjectValidationError::ArtifactDetailsKindMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn accepts_matching_gaussian_splat_details() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.artifacts.push(ArtifactRecord {
+            id: "artifact-1".into(),
+            name: "scene".into(),
+            kind: ArtifactKind::GaussianSplat,
+            format: "sog".into(),
+            relative_path: "artifacts/scene.sog".into(),
+            origin: GeometryOrigin::SingleImageInferred,
+            source_refs: vec![],
+            producer: Some("example-model@sha256:abc".into()),
+            details: Some(ArtifactDetails::GaussianSplat(GaussianSplatDetails {
+                splat_count: 1200,
+                spherical_harmonics_degree: Some(3),
+                has_anisotropic_scale: true,
+                has_rotation: true,
+                encoding: "sog".into(),
+                compression: Some("quantized".into()),
+            })),
+        });
+        assert_eq!(manifest.validate(), Ok(()));
     }
 
     #[test]

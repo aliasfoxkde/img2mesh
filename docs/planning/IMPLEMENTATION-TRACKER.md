@@ -20,7 +20,7 @@ Last updated: 2026-12-27
 | Lux3D research | Documented | `docs/research/LUX3D-TECHNICAL-REVIEW.md`; model contracts, canonical weights, quantization and parity lessons |
 | Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
 | Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
-| Core project contract | Starter implementation | Manifest schema v1, capture/artifact records, output kinds and path/reference validation |
+| Core project contract | Implemented foundation slice | Manifest schema v1, capture/artifact records, typed mesh/cloud/splat metadata, origin/provenance enum, kind consistency and path/reference validation |
 | CLI | Starter implementation | `capabilities`, `init`, `validate`; smoke-test automation pending |
 | HTTP API | Starter implementation | Loopback health and capability endpoints only |
 | MCP | Starter implementation | `capabilities` and `validate_project_manifest` stdio tools only |
@@ -46,3 +46,8 @@ Last updated: 2026-12-27
 ## Next milestone
 
 Complete Phase 1: make CI green, persist/reopen a project, decode and retain selected image assets, implement a typed browser viewer bridge, then render one GLB mesh, one PLY point cloud and one Gaussian-splat fixture through independent adapters.
+
+
+### Latest validation
+
+Commit `3019117d47c8a321a00b47177c604555e50024e1` passed formatting, native workspace tests, Clippy, WASM compile and native binary build in GitHub Actions. Documentation CI also passed. The follow-up typed representation-metadata change is awaiting its own CI run.
