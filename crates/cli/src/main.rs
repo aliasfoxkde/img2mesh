@@ -1,10 +1,18 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use img2mesh_core::{ProjectManifest, RuntimeCapabilities};
-use std::{fs, path::PathBuf, time::{SystemTime, UNIX_EPOCH}};
+use std::{
+    fs,
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 
 #[derive(Debug, Parser)]
-#[command(name = "img2mesh", version, about = "Browser-first 3D reconstruction toolkit")]
+#[command(
+    name = "img2mesh",
+    version,
+    about = "Browser-first 3D reconstruction toolkit"
+)]
 struct Args {
     #[command(subcommand)]
     command: Command,
@@ -31,12 +39,18 @@ enum Command {
 fn main() -> Result<()> {
     match Args::parse().command {
         Command::Capabilities => {
-            println!("{}", serde_json::to_string_pretty(&RuntimeCapabilities::current())?);
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&RuntimeCapabilities::current())?
+            );
         }
         Command::Init { name, output } => {
             let epoch = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
-            let manifest = ProjectManifest::new(format!("project-{epoch}"), name, format!("unix:{epoch}"));
-            manifest.validate().context("new project manifest failed validation")?;
+            let manifest =
+                ProjectManifest::new(format!("project-{epoch}"), name, format!("unix:{epoch}"));
+            manifest
+                .validate()
+                .context("new project manifest failed validation")?;
             fs::write(&output, serde_json::to_vec_pretty(&manifest)?)
                 .with_context(|| format!("could not write {}", output.display()))?;
             println!("Created {}", output.display());
@@ -46,7 +60,9 @@ fn main() -> Result<()> {
                 .with_context(|| format!("could not read {}", manifest.display()))?;
             let project: ProjectManifest = serde_json::from_str(&contents)
                 .with_context(|| format!("invalid JSON in {}", manifest.display()))?;
-            project.validate().context("project manifest validation failed")?;
+            project
+                .validate()
+                .context("project manifest validation failed")?;
             println!("Valid img2mesh project: {}", project.name);
         }
     }

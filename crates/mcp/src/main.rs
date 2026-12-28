@@ -1,8 +1,6 @@
 use img2mesh_core::{ProjectManifest, RuntimeCapabilities};
 use rmcp::{
-    handler::server::wrapper::Parameters,
-    schemars, tool, tool_router, ServiceExt,
-    transport::stdio,
+    ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_router, transport::stdio,
 };
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]

@@ -97,7 +97,11 @@ pub struct ProjectManifest {
 }
 
 impl ProjectManifest {
-    pub fn new(project_id: impl Into<String>, name: impl Into<String>, created_at: impl Into<String>) -> Self {
+    pub fn new(
+        project_id: impl Into<String>,
+        name: impl Into<String>,
+        created_at: impl Into<String>,
+    ) -> Self {
         Self {
             schema_version: PROJECT_SCHEMA_VERSION,
             project_id: project_id.into(),
@@ -111,7 +115,9 @@ impl ProjectManifest {
 
     pub fn validate(&self) -> Result<(), ProjectValidationError> {
         if self.schema_version != PROJECT_SCHEMA_VERSION {
-            return Err(ProjectValidationError::UnsupportedSchema(self.schema_version));
+            return Err(ProjectValidationError::UnsupportedSchema(
+                self.schema_version,
+            ));
         }
         if self.project_id.trim().is_empty() {
             return Err(ProjectValidationError::EmptyProjectId);
@@ -126,17 +132,23 @@ impl ProjectManifest {
         let mut ids = HashSet::new();
         for capture in &self.captures {
             if capture.id.trim().is_empty() || !ids.insert(capture.id.as_str()) {
-                return Err(ProjectValidationError::InvalidOrDuplicateAssetId(capture.id.clone()));
+                return Err(ProjectValidationError::InvalidOrDuplicateAssetId(
+                    capture.id.clone(),
+                ));
             }
         }
 
         for artifact in &self.artifacts {
             if artifact.id.trim().is_empty() || !ids.insert(artifact.id.as_str()) {
-                return Err(ProjectValidationError::InvalidOrDuplicateAssetId(artifact.id.clone()));
+                return Err(ProjectValidationError::InvalidOrDuplicateAssetId(
+                    artifact.id.clone(),
+                ));
             }
             let path = artifact.relative_path.as_str();
             if path.trim().is_empty() {
-                return Err(ProjectValidationError::EmptyArtifactPath(artifact.id.clone()));
+                return Err(ProjectValidationError::EmptyArtifactPath(
+                    artifact.id.clone(),
+                ));
             }
             // Project archive paths are normalized to forward-slash relative paths.
             // Reject platform-specific roots, drive prefixes, traversal and control chars
@@ -145,14 +157,19 @@ impl ProjectManifest {
                 || path.contains('\\')
                 || path.contains(':')
                 || path.chars().any(char::is_control)
-                || path.split('/').any(|part| part.is_empty() || part == "." || part == "..");
+                || path
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "." || part == "..");
             if unsafe_path {
                 return Err(ProjectValidationError::UnsafeArtifactPath(path.to_string()));
             }
             for source in &artifact.source_refs {
                 if source == &artifact.id
                     || (!self.captures.iter().any(|capture| capture.id == *source)
-                        && !self.artifacts.iter().any(|candidate| candidate.id == *source))
+                        && !self
+                            .artifacts
+                            .iter()
+                            .any(|candidate| candidate.id == *source))
                 {
                     return Err(ProjectValidationError::UnknownSourceReference {
                         artifact_id: artifact.id.clone(),
@@ -179,7 +196,11 @@ impl RuntimeCapabilities {
     pub fn current() -> Self {
         Self {
             project_schema_versions: vec![PROJECT_SCHEMA_VERSION],
-            output_kinds: vec![ArtifactKind::Mesh, ArtifactKind::PointCloud, ArtifactKind::GaussianSplat],
+            output_kinds: vec![
+                ArtifactKind::Mesh,
+                ArtifactKind::PointCloud,
+                ArtifactKind::GaussianSplat,
+            ],
             implemented_operations: vec![
                 "project_manifest_validation".into(),
                 "runtime_capability_discovery".into(),
@@ -214,7 +235,10 @@ pub enum ProjectValidationError {
     #[error("artifact path is unsafe: {0}")]
     UnsafeArtifactPath(String),
     #[error("artifact {artifact_id} references unknown source {source_id}")]
-    UnknownSourceReference { artifact_id: String, source_id: String },
+    UnknownSourceReference {
+        artifact_id: String,
+        source_id: String,
+    },
 }
 
 #[cfg(test)]
@@ -240,7 +264,12 @@ mod tests {
             source_refs: vec![],
             producer: None,
         });
-        assert_eq!(manifest.validate(), Err(ProjectValidationError::UnsafeArtifactPath("../outside.glb".into())));
+        assert_eq!(
+            manifest.validate(),
+            Err(ProjectValidationError::UnsafeArtifactPath(
+                "../outside.glb".into()
+            ))
+        );
     }
 
     #[test]
@@ -256,6 +285,9 @@ mod tests {
             source_refs: vec![],
             producer: None,
         });
-        assert!(matches!(manifest.validate(), Err(ProjectValidationError::UnsafeArtifactPath(_))));
+        assert!(matches!(
+            manifest.validate(),
+            Err(ProjectValidationError::UnsafeArtifactPath(_))
+        ));
     }
 }

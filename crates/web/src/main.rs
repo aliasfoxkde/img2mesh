@@ -4,7 +4,11 @@ use wasm_bindgen::JsCast;
 use web_sys::{Event, HtmlInputElement};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Page { Home, Studio, Docs }
+enum Page {
+    Home,
+    Studio,
+    Docs,
+}
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -155,15 +159,35 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
 
     let on_captures_changed = move |event: Event| {
-        let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) else { return; };
-        let Some(files) = input.files() else { return; };
-        let names = (0..files.length()).filter_map(|index| files.item(index)).map(|file| file.name()).collect::<Vec<_>>();
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let names = (0..files.length())
+            .filter_map(|index| files.item(index))
+            .map(|file| file.name())
+            .collect::<Vec<_>>();
         set_capture_names.set(names);
     };
     let on_models_changed = move |event: Event| {
-        let Some(input) = event.target().and_then(|target| target.dyn_into::<HtmlInputElement>().ok()) else { return; };
-        let Some(files) = input.files() else { return; };
-        let names = (0..files.length()).filter_map(|index| files.item(index)).map(|file| file.name()).collect::<Vec<_>>();
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let names = (0..files.length())
+            .filter_map(|index| files.item(index))
+            .map(|file| file.name())
+            .collect::<Vec<_>>();
         set_model_names.set(names);
     };
 

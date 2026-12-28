@@ -1,4 +1,4 @@
-use axum::{routing::get, Json, Router};
+use axum::{Json, Router, routing::get};
 use img2mesh_core::RuntimeCapabilities;
 use serde_json::json;
 use std::net::SocketAddr;
@@ -16,7 +16,10 @@ async fn main() -> anyhow::Result<()> {
     let app = Router::new()
         .route("/health", get(health))
         .route("/api/v1/capabilities", get(capabilities))
-        .route("/", get(|| async { Json(json!({"service": "img2mesh", "status": "ready"})) }));
+        .route(
+            "/",
+            get(|| async { Json(json!({"service": "img2mesh", "status": "ready"})) }),
+        );
 
     // Loopback-only by default. LAN/public exposure requires an explicit future option
     // with authentication and an origin policy.
