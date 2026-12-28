@@ -19,4 +19,5 @@ js-sys.workspace = true
 pulldown-cmark.workspace = true
 console_error_panic_hook.workspace = true
 wasm-bindgen.workspace = true
-web-sys = { workspace = true, features = ["Blob", "Url", "CanvasRenderingContext2d", "HtmlCanvasElement", "Document", "Window", "Element"] }
+web-sys = { workspace = true, features = ["Blob", "Url", "CanvasRenderingContext2d", "HtmlCanvasElement", "Document", "Window", "Element", "IdbFactory", "IdbDatabase", "IdbOpenDbRequest", "IdbRequest", "IdbTransaction", "IdbObjectStore", "IdbCursor", "IdbCursorWithValue", "IdbVersionChangeEvent", "DomException", "Event", "DomStringList"] }
+wasm-bindgen-futures = "0.4"

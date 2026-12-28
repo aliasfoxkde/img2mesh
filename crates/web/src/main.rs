@@ -1,3 +1,5 @@
+mod persistence;
+
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
 use js_sys::Array;
 use leptos::prelude::*;
