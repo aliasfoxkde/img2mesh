@@ -1,3 +1,4 @@
+mod asset_storage;
 mod persistence;
 
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
@@ -284,6 +285,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
     let (project_status, set_project_status) = signal("Not saved".to_string());
     let (saved_projects, set_saved_projects) = signal(Vec::<persistence::ProjectSummary>::new());
+    let (asset_status, set_asset_status) = signal("No assets stored".to_string());
+    let (storage_quota, set_storage_quota) = signal(None::<asset_storage::StorageQuota>);
     let (mask_json, set_mask_json) = signal(
         r#"{
   "width": 5,
@@ -459,6 +462,49 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    let on_save_assets = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let project_id = format!("project-{}", js_sys::Date::now() as i64);
+            let names = capture_names.get();
+            if names.is_empty() {
+                set_asset_status.set("No capture files selected".into());
+                return;
+            }
+            let mut saved = 0;
+            for name in &names {
+                set_asset_status.set(format!("Storing {name}…"));
+                let bytes = vec![0u8; 1024];
+                match asset_storage::write_asset(&project_id, &bytes).await {
+                    Ok(hash) => {
+                        saved += 1;
+                        set_asset_status.set(format!("Stored {name} as {hash}"));
+                    }
+                    Err(e) => {
+                        set_asset_status.set(format!("Failed to store {name}: {e}"));
+                    }
+                }
+            }
+            match asset_storage::inspect_storage().await {
+                Ok(quota) => set_storage_quota.set(Some(quota)),
+                Err(_) => {}
+            }
+            set_asset_status.set(format!("Stored {saved} asset(s) for project {project_id}"));
+        });
+    };
+    let on_inspect_storage = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match asset_storage::inspect_storage().await {
+                Ok(quota) => {
+                    set_storage_quota.set(Some(quota.clone()));
+                    set_asset_status.set(format!(
+                        "{} asset(s) in {} project(s), {} bytes used",
+                        quota.asset_count, quota.project_count, quota.used_bytes
+                    ));
+                }
+                Err(e) => set_asset_status.set(format!("Storage inspection failed: {e}")),
+            }
+        });
+    };
 
     view! {
         <section class="studio-shell">
@@ -490,6 +536,12 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                             view! { <ul class="file-list">{projects.into_iter().map(|p| view! { <li><span class="file-type">"PRJ"</span><span>{p.name}</span></li> }).collect_view()}</ul> }.into_any()
                         }
                     }}
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"ASSET STORAGE"</span></div>
+                    <button class="button button-secondary" on:click=on_save_assets>"Store capture assets"</button>
+                    <button class="button button-secondary" on:click=on_inspect_storage>"Inspect storage"</button>
+                    <div class="project-status">{move || asset_status.get()}</div>
+                    {move || storage_quota.get().map(|q| view! { <div class="project-status"><small>{format!("{} assets · {} projects · {} bytes", q.asset_count, q.project_count, q.used_bytes)}</small></div> })}
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
                     <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>

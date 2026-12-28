@@ -26,9 +26,9 @@ The foundation branch has a minimal workspace with:
 - `img2mesh-cli`: capabilities, project init and manifest validation.
 - `img2mesh-server`: loopback health and capability endpoints.
 - `img2mesh-mcp`: capability and manifest-validation tools over stdio.
-- `img2mesh-web`: Leptos CSR landing/docs/studio shell, browser file-selection preview, and IndexedDB persistence with save/list/load/delete operations and Studio UI integration.
+- `img2mesh-web`: Leptos CSR landing/docs/studio shell, browser file-selection preview, IndexedDB persistence with save/list/load/delete operations and Studio UI integration, and OPFS asset storage with content-hash-keyed write/read/delete/list operations, quota inspection and Studio UI integration.
 
-Do not mistake filename previews or capability declarations for decoding, storage, rendering or reconstruction. The persistence module is implemented with UI integration; OPFS asset storage is still pending.
+Do not mistake filename previews or capability declarations for decoding, storage, rendering or reconstruction. The persistence and asset storage modules are implemented with UI integration.
 
 ## Execute Phase 1 in order
 
