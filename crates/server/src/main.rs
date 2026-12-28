@@ -1,4 +1,8 @@
-use axum::{Json, Router, http::StatusCode, routing::{get, post}};
+use axum::{
+    Json, Router,
+    http::StatusCode,
+    routing::{get, post},
+};
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, extrude_binary_mask};
 use serde_json::json;
 use std::net::SocketAddr;

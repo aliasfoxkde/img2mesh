@@ -45,7 +45,9 @@ impl Img2MeshMcp {
             Err(error) => format!("Manifest JSON is invalid: {error}"),
         }
     }
-    #[tool(description = "Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ mesh. This does not infer hidden surfaces.")]
+    #[tool(
+        description = "Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ mesh. This does not infer hidden surfaces."
+    )]
     fn extrude_mask(&self, Parameters(args): Parameters<ExtrudeMaskArgs>) -> String {
         let mask = BinaryMask {
             width: args.width,
@@ -57,7 +59,6 @@ impl Img2MeshMcp {
             Err(error) => format!("Relief generation failed: {error}"),
         }
     }
-
 }
 
 #[tokio::main]
