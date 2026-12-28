@@ -2,7 +2,7 @@ name: Rust and WASM CI
 
 on:
   push:
-    branches: ["main", "foundation/**"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
@@ -17,6 +17,7 @@ jobs:
   validate:
     name: Format, test, lint and compile targets
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

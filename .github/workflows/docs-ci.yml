@@ -2,17 +2,22 @@ name: Documentation CI
 
 on:
   push:
-    branches: ["main", "foundation/**"]
+    branches: ["main"]
   pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: docs-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docs:
     name: Validate documentation
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
       - name: Check local Markdown links
