@@ -31,6 +31,8 @@ console_error_panic_hook = "0.1"
 wasm-bindgen = "0.2"
 js-sys = "0.3"
 pulldown-cmark = { version = "0.13.6", default-features = false, features = ["html"] }
+sha2 = "0.10"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 web-sys = { version = "0.3", features = ["Event", "EventTarget", "File", "FileList", "HtmlInputElement"] }
 
 [profile.release]
