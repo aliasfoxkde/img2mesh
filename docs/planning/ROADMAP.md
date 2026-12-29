@@ -93,7 +93,7 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **In progress:** Component-aware model registry implemented in core (`model_registry`): per-component register/load/release with device/system residency, memory budgets with `BudgetExceeded` enforcement, `release_all`, per-model listing and `MemoryReport` (device/system bytes, budgets, remaining capacity, loaded count). Adapter integration reporting real device memory remains planned.
 
-**Planned:** Backend-neutral inference interface distinguishing true in-browser WebGPU from local/remote execution.
+**In progress:** Backend-neutral execution location implemented in the contract layer: `ExecutionLocation` (InBrowser/LocalNative/Remote), `InferenceProvider::location()` and `RuntimeAdapter::execution_location()` distinguish true in-browser WebGPU/WASM from local native and remote execution. Concrete adapter execution remains planned.
 
 **Planned:** Reproducible benchmark + documentation updates (architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff) with license attribution.
 

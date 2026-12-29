@@ -43,6 +43,8 @@ The core crate provides `model_registry::ModelRegistry`: components (weights, de
 
 ## Runtime adapters
 
+Adapters declare their execution location through `RuntimeAdapter::execution_location()`, derived from `InferenceProvider::location()`: `InBrowser` (WebGPU/WASM inside the CSR app), `LocalNative` (CUDA/Vulkan/Metal on the user's machine) or `Remote` (server execution, requiring explicit user consent). Callers must not treat a remote provider as local execution.
+
 ### Browser
 
 - Optional ONNX Runtime Web or another proven WebAssembly/WebGPU runtime.

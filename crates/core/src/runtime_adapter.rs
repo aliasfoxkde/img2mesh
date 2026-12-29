@@ -4,13 +4,21 @@
 //! true in-browser WebGPU execution from local/remote execution backends.
 
 use crate::model_package::{
-    InferenceProvider, ModelExecutionRequest, ModelExecutionResult, RuntimeCapabilities,
+    ExecutionLocation, InferenceProvider, ModelExecutionRequest, ModelExecutionResult,
+    RuntimeCapabilities,
 };
 
 /// Runtime adapter trait for model execution.
 pub trait RuntimeAdapter: Send + Sync {
     /// Get the provider this adapter handles.
     fn provider(&self) -> InferenceProvider;
+
+    /// The execution location this adapter runs in: true in-browser
+    /// (WebGPU/WASM), local native process, or remote server. Remote
+    /// execution requires explicit user consent.
+    fn execution_location(&self) -> ExecutionLocation {
+        self.provider().location()
+    }
 
     /// Check if this adapter can execute the given request.
     fn can_execute(&self, request: &ModelExecutionRequest) -> bool;
@@ -298,5 +306,21 @@ mod tests {
         let adapter = RemoteAdapter::new("https://api.example.com".to_string());
         assert_eq!(adapter.provider(), InferenceProvider::Remote);
         assert_eq!(adapter.endpoint(), "https://api.example.com");
+    }
+
+    #[test]
+    fn test_adapter_execution_locations() {
+        assert_eq!(
+            WebGPUAdapter::new().execution_location(),
+            ExecutionLocation::InBrowser
+        );
+        assert_eq!(
+            CUDAAdapter::new().execution_location(),
+            ExecutionLocation::LocalNative
+        );
+        assert_eq!(
+            RemoteAdapter::new("https://api.example.com".to_string()).execution_location(),
+            ExecutionLocation::Remote
+        );
     }
 }

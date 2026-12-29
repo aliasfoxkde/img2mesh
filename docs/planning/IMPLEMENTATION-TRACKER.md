@@ -40,7 +40,7 @@ Last updated: 2026-12-29
 | TRELLIS.2 1024-only strategy | Planned | No 512 selector; audit shared vs resolution-specific transformers; benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance |
 | GGUF quantization evaluation | Planned | Q4/Q5/Q6/Q8 with Q8 baseline; per-backend (CUDA/Vulkan/WebGPU) validation |
 | Component-aware model registry | Implemented (core) | `model_registry`: per-component register/load/release with device/system residency, memory budgets with `BudgetExceeded` enforcement, `release_all`, per-model listing, `MemoryReport` (device/system bytes, budgets, remaining, loaded count); 11 unit tests. Adapter integration (browser/native reporting real device memory) planned |
-| Backend-neutral inference interface | Planned | Distinguish true in-browser WebGPU from local/remote execution |
+| Backend-neutral inference interface | Implemented (contract) | `ExecutionLocation` (InBrowser/LocalNative/Remote), `InferenceProvider::location()` and `RuntimeAdapter::execution_location()` distinguish true in-browser WebGPU/WASM from local native and remote execution; 3 unit tests. Concrete adapter execution remains planned |
 | Reproducible benchmark + documentation | Planned | Architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff updates with license attribution |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
 | Geospatial contracts | Implemented | CRS, vertical datum, GCP, flight path, georeferencing transform and accuracy types with validation |
@@ -65,6 +65,8 @@ Working tree (header-driven splat PLY parser, byte-based viewer loaders, dedicat
 Model package inspection (manifest validation, SHA-256 verification, strict mode) passed local validation: 89 core tests (0 failures), clippy clean on core/cli/server/mcp, `cargo check -p img2mesh-web --target wasm32-unknown-unknown` compiles. CLI `validate-model-package` verified end-to-end: valid package passes, tampered file rejected with size/hash mismatch, traversal path rejected, strict mode rejects undeclared files.
 
 Component-aware model registry passed local validation: 100 core tests (0 failures, 11 registry tests), clippy clean on core/cli/server/mcp `--all-targets -- -D warnings`, `cargo fmt --all -- --check` clean, wasm check compiles. Registry tests cover register/load/release, duplicate/unknown/double-load rejection, device and system budget enforcement, `release_all`, per-model listing and memory-report remaining capacity.
+
+Backend-neutral execution location passed local validation: 103 core tests (0 failures), clippy clean, fmt clean, wasm check compiles. Tests cover provider→location mapping for all six providers, `ExecutionLocation` serialization and adapter `execution_location()` defaults.
 
 
 ## Deterministic relief implementation

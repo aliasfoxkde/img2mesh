@@ -288,6 +288,35 @@ pub enum InferenceProvider {
     Remote,
 }
 
+/// Where model execution takes place.
+///
+/// Distinguishes true in-browser execution (WebGPU/WASM inside the CSR app)
+/// from local native processes and remote servers. Remote execution requires
+/// explicit user consent per the product requirements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecutionLocation {
+    /// True in-browser execution inside the CSR application.
+    InBrowser,
+    /// Local native process on the user's machine.
+    LocalNative,
+    /// Remote server execution; requires explicit user consent.
+    Remote,
+}
+
+impl InferenceProvider {
+    /// The execution location this provider implies.
+    pub fn location(self) -> ExecutionLocation {
+        match self {
+            InferenceProvider::WebGPU | InferenceProvider::WASM => ExecutionLocation::InBrowser,
+            InferenceProvider::CUDA | InferenceProvider::Vulkan | InferenceProvider::Metal => {
+                ExecutionLocation::LocalNative
+            }
+            InferenceProvider::Remote => ExecutionLocation::Remote,
+        }
+    }
+}
+
 /// License record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LicenseRecord {
@@ -472,6 +501,50 @@ mod tests {
         let provider = InferenceProvider::WebGPU;
         let json = serde_json::to_string(&provider).unwrap();
         assert_eq!(json, "\"webgpu\"");
+    }
+
+    #[test]
+    fn test_provider_execution_location() {
+        assert_eq!(
+            InferenceProvider::WebGPU.location(),
+            ExecutionLocation::InBrowser
+        );
+        assert_eq!(
+            InferenceProvider::WASM.location(),
+            ExecutionLocation::InBrowser
+        );
+        assert_eq!(
+            InferenceProvider::CUDA.location(),
+            ExecutionLocation::LocalNative
+        );
+        assert_eq!(
+            InferenceProvider::Vulkan.location(),
+            ExecutionLocation::LocalNative
+        );
+        assert_eq!(
+            InferenceProvider::Metal.location(),
+            ExecutionLocation::LocalNative
+        );
+        assert_eq!(
+            InferenceProvider::Remote.location(),
+            ExecutionLocation::Remote
+        );
+    }
+
+    #[test]
+    fn test_execution_location_serialization() {
+        assert_eq!(
+            serde_json::to_string(&ExecutionLocation::InBrowser).unwrap(),
+            "\"inbrowser\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ExecutionLocation::LocalNative).unwrap(),
+            "\"localnative\""
+        );
+        assert_eq!(
+            serde_json::to_string(&ExecutionLocation::Remote).unwrap(),
+            "\"remote\""
+        );
     }
 
     fn sample_file(path: &str, bytes: &[u8]) -> ModelPackageFile {
