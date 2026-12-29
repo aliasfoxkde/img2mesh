@@ -20,6 +20,7 @@ img2mesh mesh-generation --point-cloud dense_cloud.json --method poisson --outpu
 img2mesh export-artifact --input <path> --kind point-cloud|mesh --format ply|xyz|obj|stl --output <path>
 img2mesh validate-splat <splat.ply>
 img2mesh validate-crs --name <name> [--epsg <code>] --crs-type geographic|projected|local
+img2mesh georeference --input <cloud.ply|cloud.xyz|cloud.json> --transform <transform.json> [--gcps <gcps.json>] --output <out.ply|out.xyz|out.json>
 img2mesh validate-model-package <manifest.json> --package-dir <dir> [--strict]
 img2mesh bench [--fixtures examples] [--iterations 100] [--output bench_report.json]
 ```

@@ -123,7 +123,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** Georeferencing transform application (identity, affine 3×4 matrix, Helmert 7-parameter) and residual error computation implemented in core with 5 unit tests.
 
-**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP project inspection and export tools with filesystem sandbox and bounded inputs.
+**Completed:** Georeferencing workflow wired end to end: `transform_point_cloud` (positions via the full transform, normals rotated by the linear part and renormalized, coordinate frame updated to the target CRS name), detailed `ResidualReport` (per-point/RMS/mean/max) with `compute_gcp_residuals` over typed `GcpObservation` source/target pairs, and CLI `georeference` command (PLY/XYZ/JSON input detection by content, PLY/XYZ/JSON output by extension, optional GCP residual report, source/target CRS validation). Verified by 6 new core unit tests (14 geospatial total, 124 workspace) and a live CLI run over XYZ input with an affine transform and GCP observations.
+
+**Planned:** RTK/PPK priors, GCP adjustment (least-squares parameter fit), CRS conversion. Georeferenced meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP project inspection and export tools with filesystem sandbox and bounded inputs.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 

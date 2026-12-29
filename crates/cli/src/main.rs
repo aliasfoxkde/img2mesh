@@ -5,13 +5,17 @@ use clap::{Parser, Subcommand};
 use img2mesh_core::{
     BinaryMask, ProjectManifest, RuntimeCapabilities,
     artifact_io::{
-        detect_mesh_format, export_obj_parts, export_point_cloud_ply, export_stl_parts, parse_mesh,
+        PointCloudFormat, detect_mesh_format, export_obj_parts, export_point_cloud_ply,
+        export_stl_parts, parse_mesh, parse_point_cloud,
     },
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
     extrude_binary_mask,
     gaussian_splat::{parse_ply_splats, validate_splat_cloud},
-    geospatial::{CoordinateReferenceSystem, CrsType, validate_crs},
+    geospatial::{
+        CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
+        compute_gcp_residuals, transform_point_cloud, validate_crs,
+    },
     mesh_generation::generate_mesh,
     reconstruction::{
         CaptureQaSettings, DensePointCloud, DenseReconstructionSettings, FeatureExtractionSettings,
@@ -137,6 +141,21 @@ enum Command {
         /// CRS type: geographic, projected, local.
         #[arg(long)]
         crs_type: String,
+    },
+    /// Apply a georeferencing transform to a point cloud and report residuals against GCP observations.
+    Georeference {
+        /// Input point cloud: PLY, XYZ or dense point-cloud JSON.
+        #[arg(long)]
+        input: PathBuf,
+        /// Georeferencing transform JSON (GeoreferencingTransform).
+        #[arg(long)]
+        transform: PathBuf,
+        /// Optional GCP observations JSON: array of {gcp_id, source_position, target_position}.
+        #[arg(long)]
+        gcps: Option<PathBuf>,
+        /// Output path; format selected by extension: .ply, .xyz or .json.
+        #[arg(long, default_value = "georeferenced.ply")]
+        output: PathBuf,
     },
     /// Validate a model package manifest and verify its files.
     ValidateModelPackage {
@@ -565,6 +584,106 @@ fn main() -> Result<()> {
                 .map_err(|error| anyhow::anyhow!("CRS validation failed: {error}"))?;
             println!("CRS '{}' is valid", name);
         }
+        Command::Georeference {
+            input,
+            transform,
+            gcps,
+            output,
+        } => {
+            let transform_contents = fs::read_to_string(&transform)
+                .with_context(|| format!("could not read {}", transform.display()))?;
+            let geotransform: GeoreferencingTransform = serde_json::from_str(&transform_contents)
+                .with_context(|| {
+                format!("invalid transform JSON in {}", transform.display())
+            })?;
+            validate_crs(&geotransform.source_crs)
+                .map_err(|error| anyhow::anyhow!("source CRS invalid: {error}"))?;
+            validate_crs(&geotransform.target_crs)
+                .map_err(|error| anyhow::anyhow!("target CRS invalid: {error}"))?;
+
+            let cloud = load_point_cloud_file(&input)?;
+            let georeferenced = transform_point_cloud(&geotransform, &cloud)
+                .map_err(|error| anyhow::anyhow!("georeferencing transform failed: {error}"))?;
+
+            if let Some(gcp_path) = &gcps {
+                let gcp_contents = fs::read_to_string(gcp_path)
+                    .with_context(|| format!("could not read {}", gcp_path.display()))?;
+                let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
+                    .with_context(|| {
+                        format!("invalid GCP observations JSON in {}", gcp_path.display())
+                    })?;
+                let report = compute_gcp_residuals(&geotransform, &observations)
+                    .map_err(|error| anyhow::anyhow!("GCP residual computation failed: {error}"))?;
+                println!(
+                    "GCP residuals over {} observations: RMS {:.4}, mean {:.4}, max {:.4}",
+                    report.point_count, report.rms, report.mean, report.max
+                );
+            }
+
+            write_point_cloud_file(&georeferenced, &output)?;
+            println!(
+                "Georeferenced {} points into '{}' via {} transform; output at {}",
+                georeferenced.positions.len(),
+                georeferenced.coordinate_frame,
+                transform_type_name(&geotransform.transform_type),
+                output.display()
+            );
+        }
     }
     Ok(())
+}
+
+/// Load a point cloud from PLY, XYZ or dense point-cloud JSON, detected by content.
+fn load_point_cloud_file(path: &Path) -> Result<DensePointCloud> {
+    let data = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    let frame = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("imported")
+        .to_string();
+    if data.starts_with(b"ply") {
+        let imported = parse_point_cloud(&data, PointCloudFormat::Ply)
+            .map_err(|error| anyhow::anyhow!("PLY parse failed: {error}"))?;
+        Ok(imported.to_dense(&frame))
+    } else if matches!(data.first(), Some(b'{') | Some(b'[')) {
+        let text = String::from_utf8_lossy(&data);
+        let cloud: DensePointCloud = serde_json::from_str(&text)
+            .with_context(|| format!("invalid point cloud JSON in {}", path.display()))?;
+        Ok(cloud)
+    } else {
+        let imported = parse_point_cloud(&data, PointCloudFormat::Xyz)
+            .map_err(|error| anyhow::anyhow!("XYZ parse failed: {error}"))?;
+        Ok(imported.to_dense(&frame))
+    }
+}
+
+/// Write a point cloud as PLY, XYZ or JSON selected by the output file extension.
+fn write_point_cloud_file(cloud: &DensePointCloud, path: &Path) -> Result<()> {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "ply" => fs::write(path, export_point_cloud_ply(cloud))
+            .with_context(|| format!("could not write {}", path.display())),
+        "xyz" => {
+            let mut text = String::new();
+            for point in &cloud.positions {
+                text.push_str(&format!("{} {} {}\n", point[0], point[1], point[2]));
+            }
+            fs::write(path, text).with_context(|| format!("could not write {}", path.display()))
+        }
+        "json" => write_json(path, cloud),
+        other => bail!("unsupported output extension '.{other}' (expected ply, xyz or json)"),
+    }
+}
+
+fn transform_type_name(transform_type: &TransformType) -> &'static str {
+    match transform_type {
+        TransformType::Identity => "identity",
+        TransformType::Affine => "affine",
+        TransformType::Helmert => "helmert",
+        TransformType::Proj => "proj",
+    }
 }

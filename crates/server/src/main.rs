@@ -147,7 +147,7 @@ async fn job_artifact(
         "ply" => "application/octet-stream",
         _ => "application/octet-stream",
     };
-    Ok(Response::builder()
+    Response::builder()
         .header(CONTENT_TYPE, content_type)
         .header(
             CONTENT_DISPOSITION,
@@ -159,7 +159,7 @@ async fn job_artifact(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 format!("could not build response: {error}"),
             )
-        })?)
+        })
 }
 
 async fn health() -> &'static str {

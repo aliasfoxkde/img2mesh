@@ -3,6 +3,7 @@
 //! This module defines the typed boundary for geospatial coordinate systems,
 //! transformations and accuracy records.
 
+use crate::reconstruction::DensePointCloud;
 use serde::{Deserialize, Serialize};
 
 /// Coordinate Reference System identifier.
@@ -111,6 +112,33 @@ pub struct GroundControlPoint {
     pub measurement_method: AccuracySource,
     /// Timestamp (ISO 8601).
     pub timestamp: String,
+}
+
+/// A ground-control observation pairing a reconstructed source position with a
+/// surveyed target position expressed in the transform's target frame.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GcpObservation {
+    /// GCP identifier (matches [`GroundControlPoint::id`] when GCPs are declared separately).
+    pub gcp_id: String,
+    /// Position in the source frame (reconstruction coordinates).
+    pub source_position: [f64; 3],
+    /// Position in the target frame (surveyed coordinates).
+    pub target_position: [f64; 3],
+}
+
+/// Detailed residual report for georeferencing validation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResidualReport {
+    /// Per-point residual distance in coordinate units, input order preserved.
+    pub per_point: Vec<f64>,
+    /// Root-mean-square residual.
+    pub rms: f64,
+    /// Mean residual.
+    pub mean: f64,
+    /// Maximum residual.
+    pub max: f64,
+    /// Number of points compared.
+    pub point_count: usize,
 }
 
 /// Georeferencing transform.
@@ -281,8 +309,8 @@ pub fn apply_transform(
     }
 }
 
-/// Apply an affine transform (3×4 matrix) to a point.
-fn apply_affine_transform(params: &serde_json::Value, point: [f64; 3]) -> Result<[f64; 3], String> {
+/// Parse and validate a 3×4 affine matrix from JSON.
+fn affine_matrix(params: &serde_json::Value) -> Result<[[f64; 4]; 3], String> {
     let matrix = params
         .as_array()
         .ok_or("Affine transform requires a 3×4 matrix array")?;
@@ -293,7 +321,7 @@ fn apply_affine_transform(params: &serde_json::Value, point: [f64; 3]) -> Result
         ));
     }
 
-    let mut result = [0.0; 3];
+    let mut rows = [[0.0f64; 4]; 3];
     for i in 0..3 {
         let row = matrix[i]
             .as_array()
@@ -305,31 +333,32 @@ fn apply_affine_transform(params: &serde_json::Value, point: [f64; 3]) -> Result
                 row.len()
             ));
         }
-        result[i] = row[0]
-            .as_f64()
-            .ok_or("Affine matrix contains non-numeric value")?
-            * point[0]
-            + row[1]
-                .as_f64()
-                .ok_or("Affine matrix contains non-numeric value")?
-                * point[1]
-            + row[2]
-                .as_f64()
-                .ok_or("Affine matrix contains non-numeric value")?
-                * point[2]
-            + row[3]
+        for j in 0..4 {
+            rows[i][j] = row[j]
                 .as_f64()
                 .ok_or("Affine matrix contains non-numeric value")?;
+        }
+    }
+
+    Ok(rows)
+}
+
+/// Apply an affine transform (3×4 matrix) to a point.
+fn apply_affine_transform(params: &serde_json::Value, point: [f64; 3]) -> Result<[f64; 3], String> {
+    let matrix = affine_matrix(params)?;
+    let mut result = [0.0; 3];
+    for i in 0..3 {
+        result[i] = matrix[i][0] * point[0]
+            + matrix[i][1] * point[1]
+            + matrix[i][2] * point[2]
+            + matrix[i][3];
     }
 
     Ok(result)
 }
 
-/// Apply a Helmert transform (7-parameter: 3 translations, 3 rotations, 1 scale) to a point.
-fn apply_helmert_transform(
-    params: &serde_json::Value,
-    point: [f64; 3],
-) -> Result<[f64; 3], String> {
+/// Parse Helmert parameters into `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]`.
+fn helmert_parameters(params: &serde_json::Value) -> Result<[f64; 7], String> {
     let arr = params
         .as_array()
         .ok_or("Helmert transform requires a 7-parameter array")?;
@@ -340,27 +369,29 @@ fn apply_helmert_transform(
         ));
     }
 
-    let tx = arr[0]
-        .as_f64()
-        .ok_or("Helmert translation X is not numeric")?;
-    let ty = arr[1]
-        .as_f64()
-        .ok_or("Helmert translation Y is not numeric")?;
-    let tz = arr[2]
-        .as_f64()
-        .ok_or("Helmert translation Z is not numeric")?;
-    let rx = arr[3].as_f64().ok_or("Helmert rotation X is not numeric")?;
-    let ry = arr[4].as_f64().ok_or("Helmert rotation Y is not numeric")?;
-    let rz = arr[5].as_f64().ok_or("Helmert rotation Z is not numeric")?;
-    let scale = arr[6].as_f64().ok_or("Helmert scale is not numeric")?;
+    Ok([
+        arr[0]
+            .as_f64()
+            .ok_or("Helmert translation X is not numeric")?,
+        arr[1]
+            .as_f64()
+            .ok_or("Helmert translation Y is not numeric")?,
+        arr[2]
+            .as_f64()
+            .ok_or("Helmert translation Z is not numeric")?,
+        arr[3].as_f64().ok_or("Helmert rotation X is not numeric")?,
+        arr[4].as_f64().ok_or("Helmert rotation Y is not numeric")?,
+        arr[5].as_f64().ok_or("Helmert rotation Z is not numeric")?,
+        arr[6].as_f64().ok_or("Helmert scale is not numeric")?,
+    ])
+}
 
-    // Convert rotations from degrees to radians
-    let rx = rx.to_radians();
-    let ry = ry.to_radians();
-    let rz = rz.to_radians();
+/// Build the 3×3 rotation matrix R = Rz·Ry·Rx from Helmert rotation angles (degrees).
+fn helmert_rotation(params: &[f64; 7]) -> [[f64; 3]; 3] {
+    let rx = params[3].to_radians();
+    let ry = params[4].to_radians();
+    let rz = params[5].to_radians();
 
-    // Build rotation matrix (simplified: small angle approximation for now)
-    // In production, this would use the full rotation matrix
     let cos_rx = rx.cos();
     let sin_rx = rx.sin();
     let cos_ry = ry.cos();
@@ -368,32 +399,63 @@ fn apply_helmert_transform(
     let cos_rz = rz.cos();
     let sin_rz = rz.sin();
 
-    // Rotation matrix R = Rz * Ry * Rx
-    let r11 = cos_rz * cos_ry;
-    let r12 = cos_rz * sin_ry * sin_rx - sin_rz * cos_rx;
-    let r13 = cos_rz * sin_ry * cos_rx + sin_rz * sin_rx;
-    let r21 = sin_rz * cos_ry;
-    let r22 = sin_rz * sin_ry * sin_rx + cos_rz * cos_rx;
-    let r23 = sin_rz * sin_ry * cos_rx - cos_rz * sin_rx;
-    let r31 = -sin_ry;
-    let r32 = cos_ry * sin_rx;
-    let r33 = cos_ry * cos_rx;
+    [
+        [
+            cos_rz * cos_ry,
+            cos_rz * sin_ry * sin_rx - sin_rz * cos_rx,
+            cos_rz * sin_ry * cos_rx + sin_rz * sin_rx,
+        ],
+        [
+            sin_rz * cos_ry,
+            sin_rz * sin_ry * sin_rx + cos_rz * cos_rx,
+            sin_rz * sin_ry * cos_rx - cos_rz * sin_rx,
+        ],
+        [-sin_ry, cos_ry * sin_rx, cos_ry * cos_rx],
+    ]
+}
 
-    let x = scale * (r11 * point[0] + r12 * point[1] + r13 * point[2]) + tx;
-    let y = scale * (r21 * point[0] + r22 * point[1] + r23 * point[2]) + ty;
-    let z = scale * (r31 * point[0] + r32 * point[1] + r33 * point[2]) + tz;
+/// Apply a Helmert transform (7-parameter: 3 translations, 3 rotations, 1 scale) to a point.
+fn apply_helmert_transform(
+    params: &serde_json::Value,
+    point: [f64; 3],
+) -> Result<[f64; 3], String> {
+    let helmert = helmert_parameters(params)?;
+    let rotation = helmert_rotation(&helmert);
+    let scale = helmert[6];
+
+    let x = scale
+        * (rotation[0][0] * point[0] + rotation[0][1] * point[1] + rotation[0][2] * point[2])
+        + helmert[0];
+    let y = scale
+        * (rotation[1][0] * point[0] + rotation[1][1] * point[1] + rotation[1][2] * point[2])
+        + helmert[1];
+    let z = scale
+        * (rotation[2][0] * point[0] + rotation[2][1] * point[1] + rotation[2][2] * point[2])
+        + helmert[2];
 
     Ok([x, y, z])
 }
 
 /// Compute residual errors between transformed points and ground truth.
 ///
-/// Returns the RMS (root mean square) error in meters.
+/// Returns the RMS (root mean square) error in coordinate units.
 pub fn compute_residuals(
     transform: &GeoreferencingTransform,
     source_points: &[[f64; 3]],
     target_points: &[[f64; 3]],
 ) -> Result<f64, String> {
+    compute_residual_report(transform, source_points, target_points).map(|report| report.rms)
+}
+
+/// Compute a detailed residual report between transformed source points and targets.
+///
+/// Per-point residuals are Euclidean distances in coordinate units; `rms`,
+/// `mean` and `max` summarize the distribution.
+pub fn compute_residual_report(
+    transform: &GeoreferencingTransform,
+    source_points: &[[f64; 3]],
+    target_points: &[[f64; 3]],
+) -> Result<ResidualReport, String> {
     if source_points.len() != target_points.len() {
         return Err(format!(
             "Point count mismatch: {} source vs {} target",
@@ -406,17 +468,139 @@ pub fn compute_residuals(
         return Err("Cannot compute residuals for empty point set".to_string());
     }
 
-    let mut sum_squared_error = 0.0;
+    let mut per_point = Vec::with_capacity(source_points.len());
     for (src, tgt) in source_points.iter().zip(target_points.iter()) {
         let transformed = apply_transform(transform, *src)?;
         let dx = transformed[0] - tgt[0];
         let dy = transformed[1] - tgt[1];
         let dz = transformed[2] - tgt[2];
-        sum_squared_error += dx * dx + dy * dy + dz * dz;
+        per_point.push((dx * dx + dy * dy + dz * dz).sqrt());
     }
 
-    let rms = (sum_squared_error / source_points.len() as f64).sqrt();
-    Ok(rms)
+    let count = per_point.len() as f64;
+    let sum: f64 = per_point.iter().sum();
+    let sum_squared: f64 = per_point.iter().map(|value| value * value).sum();
+    let max = per_point
+        .iter()
+        .fold(f64::NEG_INFINITY, |acc, value| acc.max(*value));
+
+    Ok(ResidualReport {
+        per_point,
+        rms: (sum_squared / count).sqrt(),
+        mean: sum / count,
+        max,
+        point_count: source_points.len(),
+    })
+}
+
+/// Compute residuals from ground-control observations.
+///
+/// Each observation's source position is transformed and compared with its
+/// surveyed target position.
+pub fn compute_gcp_residuals(
+    transform: &GeoreferencingTransform,
+    observations: &[GcpObservation],
+) -> Result<ResidualReport, String> {
+    if observations.is_empty() {
+        return Err("Cannot compute residuals for empty GCP observation set".to_string());
+    }
+
+    let source: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.source_position)
+        .collect();
+    let target: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.target_position)
+        .collect();
+    compute_residual_report(transform, &source, &target)
+}
+
+/// Apply the linear (rotation/scale) part of a transform to a direction vector.
+///
+/// Translation is ignored and the result is renormalized. Georeferencing
+/// transforms are expected to be rigid or rigid-plus-uniform-scale; shear is
+/// approximated by the linear part alone.
+pub fn transform_direction(
+    transform: &GeoreferencingTransform,
+    direction: [f64; 3],
+) -> Result<[f64; 3], String> {
+    let rotated = match transform.transform_type {
+        TransformType::Identity => direction,
+        TransformType::Affine => {
+            let matrix = affine_matrix(&transform.parameters)?;
+            [
+                matrix[0][0] * direction[0]
+                    + matrix[0][1] * direction[1]
+                    + matrix[0][2] * direction[2],
+                matrix[1][0] * direction[0]
+                    + matrix[1][1] * direction[1]
+                    + matrix[1][2] * direction[2],
+                matrix[2][0] * direction[0]
+                    + matrix[2][1] * direction[1]
+                    + matrix[2][2] * direction[2],
+            ]
+        }
+        TransformType::Helmert => {
+            let helmert = helmert_parameters(&transform.parameters)?;
+            let rotation = helmert_rotation(&helmert);
+            [
+                rotation[0][0] * direction[0]
+                    + rotation[0][1] * direction[1]
+                    + rotation[0][2] * direction[2],
+                rotation[1][0] * direction[0]
+                    + rotation[1][1] * direction[1]
+                    + rotation[1][2] * direction[2],
+                rotation[2][0] * direction[0]
+                    + rotation[2][1] * direction[1]
+                    + rotation[2][2] * direction[2],
+            ]
+        }
+        TransformType::Proj => {
+            return Err("PROJ pipeline transforms require external CRS library".to_string());
+        }
+    };
+
+    let norm = (rotated[0] * rotated[0] + rotated[1] * rotated[1] + rotated[2] * rotated[2]).sqrt();
+    if !norm.is_finite() {
+        return Err("Direction transform produced a non-finite result".to_string());
+    }
+    if norm == 0.0 {
+        // Degenerate input direction: preserve it instead of dividing by zero.
+        return Ok([0.0; 3]);
+    }
+
+    Ok([rotated[0] / norm, rotated[1] / norm, rotated[2] / norm])
+}
+
+/// Apply a georeferencing transform to every point of a dense point cloud.
+///
+/// Positions use the full transform; normals are rotated by the linear part
+/// and renormalized. Colors and confidence are preserved and the coordinate
+/// frame is updated to the target CRS name.
+pub fn transform_point_cloud(
+    transform: &GeoreferencingTransform,
+    cloud: &DensePointCloud,
+) -> Result<DensePointCloud, String> {
+    let mut positions = Vec::with_capacity(cloud.positions.len());
+    for point in &cloud.positions {
+        positions.push(apply_transform(transform, *point)?);
+    }
+
+    let mut normals = Vec::with_capacity(cloud.normals.len());
+    for normal in &cloud.normals {
+        let direction = [normal[0] as f64, normal[1] as f64, normal[2] as f64];
+        let rotated = transform_direction(transform, direction)?;
+        normals.push([rotated[0] as f32, rotated[1] as f32, rotated[2] as f32]);
+    }
+
+    Ok(DensePointCloud {
+        positions,
+        colors: cloud.colors.clone(),
+        normals,
+        confidence: cloud.confidence.clone(),
+        coordinate_frame: transform.target_crs.name.clone(),
+    })
 }
 
 #[cfg(test)]
@@ -617,5 +801,136 @@ mod tests {
         let target = [[3.0, 4.0, 0.0]];
         let rms = compute_residuals(&transform, &source, &target).unwrap();
         assert_eq!(rms, 5.0); // sqrt(3^2 + 4^2) = 5
+    }
+
+    fn test_transform(
+        transform_type: TransformType,
+        parameters: serde_json::Value,
+    ) -> GeoreferencingTransform {
+        GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(32633),
+                name: "WGS 84 / UTM zone 33N".to_string(),
+                crs_type: CrsType::Projected,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type,
+            parameters,
+            residual_error_m: None,
+        }
+    }
+
+    fn test_cloud() -> DensePointCloud {
+        DensePointCloud {
+            positions: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            colors: vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![[1.0, 0.0, 0.0], [1.0, 0.0, 0.0]],
+            confidence: vec![0.9, 0.8],
+            coordinate_frame: "local".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_transform_point_cloud_identity() {
+        let transform = test_transform(TransformType::Identity, serde_json::json!({}));
+        let cloud = test_cloud();
+        let result = transform_point_cloud(&transform, &cloud).unwrap();
+        assert_eq!(result.positions, cloud.positions);
+        assert_eq!(result.normals, cloud.normals);
+        assert_eq!(result.colors, cloud.colors);
+        assert_eq!(result.confidence, cloud.confidence);
+        assert_eq!(result.coordinate_frame, "WGS 84");
+    }
+
+    #[test]
+    fn test_transform_point_cloud_affine_rotates_normals() {
+        // 90° rotation about Z plus translation.
+        let transform = test_transform(
+            TransformType::Affine,
+            serde_json::json!([
+                [0.0, -1.0, 0.0, 100.0],
+                [1.0, 0.0, 0.0, 200.0],
+                [0.0, 0.0, 1.0, 300.0]
+            ]),
+        );
+        let cloud = test_cloud();
+        let result = transform_point_cloud(&transform, &cloud).unwrap();
+        assert_eq!(result.positions[0], [100.0, 201.0, 300.0]);
+        assert_eq!(result.positions[1], [99.0, 200.0, 300.0]);
+        // Normal [1,0,0] rotates to [0,1,0] under the linear part.
+        assert_eq!(result.normals[0], [0.0, 1.0, 0.0]);
+        assert_eq!(result.coordinate_frame, "WGS 84");
+    }
+
+    #[test]
+    fn test_transform_direction_helmert_rotation() {
+        // 90° rotation about Z maps the x-axis onto the y-axis.
+        let transform = test_transform(
+            TransformType::Helmert,
+            serde_json::json!([0.0, 0.0, 0.0, 0.0, 0.0, 90.0, 1.0]),
+        );
+        let result = transform_direction(&transform, [1.0, 0.0, 0.0]).unwrap();
+        assert!(result[0].abs() < 1e-12);
+        assert!((result[1] - 1.0).abs() < 1e-12);
+        assert!(result[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_transform_direction_zero_preserved() {
+        let transform = test_transform(TransformType::Identity, serde_json::json!({}));
+        assert_eq!(
+            transform_direction(&transform, [0.0, 0.0, 0.0]).unwrap(),
+            [0.0; 3]
+        );
+    }
+
+    #[test]
+    fn test_compute_residual_report() {
+        let transform = test_transform(TransformType::Identity, serde_json::json!({}));
+        let source = [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]];
+        let target = [[3.0, 4.0, 0.0], [0.0, 0.0, 12.0]];
+        let report = compute_residual_report(&transform, &source, &target).unwrap();
+        assert_eq!(report.per_point, vec![5.0, 12.0]);
+        assert_eq!(report.point_count, 2);
+        assert!((report.rms - 84.5f64.sqrt()).abs() < 1e-12);
+        assert!((report.mean - 8.5).abs() < 1e-12);
+        assert_eq!(report.max, 12.0);
+    }
+
+    #[test]
+    fn test_compute_gcp_residuals() {
+        let transform = test_transform(
+            TransformType::Affine,
+            serde_json::json!([
+                [1.0, 0.0, 0.0, 10.0],
+                [0.0, 1.0, 0.0, 20.0],
+                [0.0, 0.0, 1.0, 30.0]
+            ]),
+        );
+        let observations = vec![
+            GcpObservation {
+                gcp_id: "gcp-1".to_string(),
+                source_position: [0.0, 0.0, 0.0],
+                target_position: [10.0, 20.0, 30.0],
+            },
+            GcpObservation {
+                gcp_id: "gcp-2".to_string(),
+                source_position: [1.0, 2.0, 3.0],
+                target_position: [11.0, 23.0, 33.0],
+            },
+        ];
+        let report = compute_gcp_residuals(&transform, &observations).unwrap();
+        assert_eq!(report.per_point, vec![0.0, 1.0]);
+        assert_eq!(report.point_count, 2);
+
+        assert!(compute_gcp_residuals(&transform, &[]).is_err());
     }
 }
