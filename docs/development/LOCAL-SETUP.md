@@ -28,6 +28,17 @@ cargo check -p img2mesh-web --target wasm32-unknown-unknown
 cargo build --workspace
 ```
 
+## Reproducible builds
+
+`Cargo.lock` is committed at the repository root and must never be gitignored. All native binaries (CLI, API, MCP) and the CI lockfile upload resolve dependencies from this lockfile; use `--locked` in scripts and release packaging so dependency versions cannot drift:
+
+```bash
+cargo build --workspace --locked
+cargo test --workspace --exclude img2mesh-web --locked
+```
+
+The toolchain is pinned by `rust-toolchain.toml` (stable channel with `rustfmt`, `clippy` and the `wasm32-unknown-unknown` target). CI runs the same commands listed above plus a native binary build, and uploads the resolved `Cargo.lock` as a build artifact. Release packaging (platform matrix, SBOM, checksums) is a later milestone; until then, `--locked` builds from the committed lockfile are the reproducibility contract.
+
 ## Run locally
 
 ```bash

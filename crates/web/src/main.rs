@@ -1,7 +1,9 @@
+mod persistence;
+
 use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binary_mask};
-use pulldown_cmark::{Event, Options, Parser, html};
 use js_sys::Array;
 use leptos::prelude::*;
+use pulldown_cmark::{Event as MarkdownEvent, Options, Parser, html};
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
 
@@ -10,6 +12,14 @@ enum Page {
     Home,
     Studio,
     Docs,
+}
+
+/// A locally generated relief OBJ download: an object-URL plus mesh statistics.
+#[derive(Clone)]
+struct ReliefDownload {
+    url: String,
+    vertices: usize,
+    triangles: usize,
 }
 
 fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), String> {
@@ -272,6 +282,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (capture_names, set_capture_names) = signal(Vec::<String>::new());
     let (model_names, set_model_names) = signal(Vec::<String>::new());
     let (workspace_tab, set_workspace_tab) = signal("capture".to_string());
+    let (project_status, set_project_status) = signal("Not saved".to_string());
+    let (saved_projects, set_saved_projects) = signal(Vec::<persistence::ProjectSummary>::new());
     let (mask_json, set_mask_json) = signal(
         r#"{
   "width": 5,
@@ -404,6 +416,49 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         }
     };
+    let on_save_project = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let name = project_name.get();
+            let project_id = format!("project-{}", js_sys::Date::now() as i64);
+            let manifest = img2mesh_core::ProjectManifest {
+                schema_version: 1,
+                project_id: project_id.clone(),
+                name: name.clone(),
+                created_at: js_sys::Date::now().to_string(),
+                coordinate_frame: Default::default(),
+                captures: capture_names
+                    .get()
+                    .into_iter()
+                    .map(|n| img2mesh_core::CaptureAsset {
+                        id: format!("capture-{}", js_sys::Date::now() as i64),
+                        file_name: n,
+                        media_type: "image/jpeg".to_string(),
+                        size_bytes: 0,
+                        content_hash: None,
+                    })
+                    .collect(),
+                artifacts: vec![],
+            };
+            match persistence::save_project(&manifest, &[]).await {
+                Ok(()) => {
+                    set_project_status.set(format!("Saved: {name}"));
+                    match persistence::list_projects().await {
+                        Ok(projects) => set_saved_projects.set(projects),
+                        Err(_) => {}
+                    }
+                }
+                Err(e) => set_project_status.set(format!("Save failed: {e}")),
+            }
+        });
+    };
+    let on_load_projects = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match persistence::list_projects().await {
+                Ok(projects) => set_saved_projects.set(projects),
+                Err(e) => set_project_status.set(format!("Load failed: {e}")),
+            }
+        });
+    };
 
     view! {
         <section class="studio-shell">
@@ -422,6 +477,19 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())><span class="workflow-index">"03"</span><span><b>"Deterministic relief"</b><small>"Binary mask to OBJ mesh"</small></span></button>
                     <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
+                    <div class="sidebar-divider"></div>
+                    <div class="panel-heading"><span>"PROJECT ACTIONS"</span></div>
+                    <button class="button button-secondary" on:click=on_save_project>"Save project"</button>
+                    <button class="button button-secondary" on:click=on_load_projects>"Refresh saved projects"</button>
+                    <div class="project-status">{move || project_status.get()}</div>
+                    {move || {
+                        let projects = saved_projects.get();
+                        if projects.is_empty() {
+                            view! { <div class="empty-list"><p>"No saved projects yet."</p></div> }.into_any()
+                        } else {
+                            view! { <ul class="file-list">{projects.into_iter().map(|p| view! { <li><span class="file-type">"PRJ"</span><span>{p.name}</span></li> }).collect_view()}</ul> }.into_any()
+                        }
+                    }}
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
                     <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>
@@ -600,7 +668,9 @@ fn documentation_html(markdown: &str) -> String {
         | Options::ENABLE_TASKLISTS
         | Options::ENABLE_FOOTNOTES;
     let parser = Parser::new_ext(markdown, options).map(|event| match event {
-        Event::Html(raw_html) | Event::InlineHtml(raw_html) => Event::Text(raw_html),
+        MarkdownEvent::Html(raw_html) | MarkdownEvent::InlineHtml(raw_html) => {
+            MarkdownEvent::Text(raw_html)
+        }
         other => other,
     });
     let mut output = String::new();
