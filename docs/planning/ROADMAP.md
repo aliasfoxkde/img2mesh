@@ -75,6 +75,8 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 - UV generation, material/texture projection and bake.
 - GLB/glTF, OBJ/MTL, PLY and STL round-trip fixtures.
 
+**Completed:** Genuine mesh-generation pipeline replacing the placeholder fan/neighborhood triangulation: PCA best-fit-plane projection, Bowyer-Watson Delaunay triangulation with a corrected symmetric-3×3 eigen solver (degenerate-eigenvalue fallback), consistent triangle orientation, method-specific filtering (ball-pivoting circumradius/normal agreement, alpha-shape circumradius, Poisson Laplacian smoothing) and real topology metrics (watertight, genus from the edge graph). Verified by 152 core tests and CLI end-to-end runs over planar-grid, sphere and collinear fixtures with all three methods.
+
 **Exit:** surface generation with completeness, topology, deviation and texture quality checks.
 
 ## Phase 6 — Single-image-to-3D

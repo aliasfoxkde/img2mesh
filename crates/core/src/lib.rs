@@ -19,6 +19,7 @@ pub mod reconstruction;
 pub mod relief;
 pub mod runtime_adapter;
 pub mod sfm;
+pub mod triangulation;
 pub mod viewer;
 
 pub use project::{
