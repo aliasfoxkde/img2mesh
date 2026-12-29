@@ -1,3 +1,5 @@
+mod bench;
+
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use img2mesh_core::{
@@ -148,6 +150,18 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Run deterministic core benchmarks over checked-in fixtures.
+    Bench {
+        /// Fixtures root directory (contains fixtures/ and masks/).
+        #[arg(long, default_value = "examples")]
+        fixtures: PathBuf,
+        /// Timed iterations per benchmark (one warmup run precedes them).
+        #[arg(long, default_value_t = 100)]
+        iterations: u32,
+        /// Output JSON report path.
+        #[arg(long, default_value = "bench_report.json")]
+        output: PathBuf,
+    },
 }
 
 /// Load decodable images from a directory, sorted by file name.
@@ -265,6 +279,26 @@ fn main() -> Result<()> {
                 .validate()
                 .context("project manifest validation failed")?;
             println!("Valid img2mesh project: {}", project.name);
+        }
+        Command::Bench {
+            fixtures,
+            iterations,
+            output,
+        } => {
+            let report = bench::run(&fixtures, iterations).context("benchmark run failed")?;
+            write_json(&output, &report)?;
+            println!(
+                "Ran {} benchmark(s) x {} iterations; report at {}",
+                report.benchmarks.len(),
+                report.iterations,
+                output.display()
+            );
+            for result in &report.benchmarks {
+                println!(
+                    "  {:<24} min {:>8.3} ms  mean {:>8.3} ms  max {:>8.3} ms",
+                    result.name, result.min_ms, result.mean_ms, result.max_ms
+                );
+            }
         }
         Command::ValidateModelPackage {
             manifest,

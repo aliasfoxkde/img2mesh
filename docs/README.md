@@ -35,6 +35,7 @@
 - [Local setup](development/LOCAL-SETUP.md)
 - [Build and deploy](development/BUILD-AND-DEPLOY.md)
 - [CLI, API and MCP](development/CLI-API-MCP.md)
+- [Reproducible benchmarks](development/BENCHMARKS.md)
 - [Repository structure](development/REPOSITORY-STRUCTURE.md)
 - [Troubleshooting](development/TROUBLESHOOTING.md)
 - [Milestones](planning/MILESTONES.md)

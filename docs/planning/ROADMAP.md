@@ -95,7 +95,7 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **In progress:** Backend-neutral execution location implemented in the contract layer: `ExecutionLocation` (InBrowser/LocalNative/Remote), `InferenceProvider::location()` and `RuntimeAdapter::execution_location()` distinguish true in-browser WebGPU/WASM from local native and remote execution. Concrete adapter execution remains planned.
 
-**Planned:** Reproducible benchmark + documentation updates (architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff) with license attribution.
+**In progress:** Reproducible core benchmark harness implemented: CLI `bench` runs deterministic timing benchmarks (relief extrusion, GLB/PLY/splat parsing, model package validation) over checked-in fixtures with a versioned JSON report; documented in `docs/development/BENCHMARKS.md`. Inference and browser benchmarks remain planned.
 
 **Planned:** Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
 
