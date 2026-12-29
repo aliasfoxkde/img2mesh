@@ -35,6 +35,8 @@ A package is immutable and identified by family, upstream revision, packaging re
 
 Reject traversal paths, mismatched hashes, unexpected files where strict mode is enabled, incomplete packages and unsupported manifest versions. Do not execute model-supplied code during package inspection.
 
+The core crate implements this contract: `ModelPackageManifest::validate()` checks schema version, required identifiers, path safety, duplicates, declared roles, hash format, license records and attribution; `verify_package_files()` checks presence, byte length and SHA-256 of declared files and rejects undeclared files in strict mode. The CLI exposes both as `validate-model-package`.
+
 ## Runtime adapters
 
 ### Browser

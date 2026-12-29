@@ -29,3 +29,5 @@ This project has not shipped an application release.
 - Studio project actions now save original capture bytes with the manifest, reuse a stable project ID across saves, and support reopening and deleting saved projects (manifest plus OPFS assets).
 - Model imports and fixtures load into the viewer immediately; assets imported before viewer initialization are queued and drained on init.
 - Reconstruction pipeline gains cooperative cancellation between stages with a Cancel button; status regions use `aria-live="polite"`.
+- Add model package inspection: `ModelPackageManifest::validate()` (schema version, required identifiers, traversal-safe paths, duplicate/zero-byte/unknown-role rejection, SHA-256 format, license records, attribution) and `verify_package_files()` (presence, byte length, SHA-256, strict-mode unexpected-file rejection); 12 unit tests.
+- Add CLI `validate-model-package` command: validates a manifest JSON and verifies package directory files recursively with optional `--strict`.

@@ -136,6 +136,18 @@ enum Command {
         #[arg(long)]
         crs_type: String,
     },
+    /// Validate a model package manifest and verify its files.
+    ValidateModelPackage {
+        /// Model package manifest JSON path.
+        #[arg(value_name = "MANIFEST")]
+        manifest: PathBuf,
+        /// Package directory containing the declared files.
+        #[arg(long)]
+        package_dir: PathBuf,
+        /// Reject files present in the package directory but not declared in the manifest.
+        #[arg(long)]
+        strict: bool,
+    },
 }
 
 /// Load decodable images from a directory, sorted by file name.
@@ -185,6 +197,33 @@ fn write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<()> {
         .with_context(|| format!("could not write {}", path.display()))
 }
 
+/// Recursively collect files under `dir`, keyed by their path relative to `root`.
+fn collect_package_files(
+    root: &Path,
+    dir: &Path,
+    out: &mut std::collections::HashMap<String, Vec<u8>>,
+) -> Result<()> {
+    for entry in fs::read_dir(dir).with_context(|| format!("could not read {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_package_files(root, &path, out)?;
+        } else if path.is_file() {
+            let relative = path
+                .strip_prefix(root)
+                .with_context(|| format!("path {} escaped package root", path.display()))?;
+            let key = relative
+                .to_str()
+                .map(|s| s.replace('\\', "/"))
+                .unwrap_or_else(|| relative.to_string_lossy().replace('\\', "/"));
+            let bytes =
+                fs::read(&path).with_context(|| format!("could not read {}", path.display()))?;
+            out.insert(key, bytes);
+        }
+    }
+    Ok(())
+}
+
 fn parse_method(name: &str) -> Result<SurfaceReconstructionMethod> {
     match name {
         "poisson" => Ok(SurfaceReconstructionMethod::Poisson),
@@ -226,6 +265,38 @@ fn main() -> Result<()> {
                 .validate()
                 .context("project manifest validation failed")?;
             println!("Valid img2mesh project: {}", project.name);
+        }
+        Command::ValidateModelPackage {
+            manifest,
+            package_dir,
+            strict,
+        } => {
+            let contents = fs::read_to_string(&manifest)
+                .with_context(|| format!("could not read {}", manifest.display()))?;
+            let package: img2mesh_core::model_package::ModelPackageManifest =
+                serde_json::from_str(&contents)
+                    .with_context(|| format!("invalid JSON in {}", manifest.display()))?;
+            package
+                .validate()
+                .context("model package manifest validation failed")?;
+            if !package_dir.is_dir() {
+                bail!(
+                    "package directory does not exist: {}",
+                    package_dir.display()
+                );
+            }
+            let mut files = std::collections::HashMap::new();
+            collect_package_files(&package_dir, &package_dir, &mut files).with_context(|| {
+                format!("could not read package directory {}", package_dir.display())
+            })?;
+            img2mesh_core::model_package::verify_package_files(&package, &files, strict)
+                .context("model package file verification failed")?;
+            println!(
+                "Valid model package: {} v{} ({} file(s))",
+                package.model_id,
+                package.version,
+                package.files.len()
+            );
         }
         Command::Relief {
             mask,

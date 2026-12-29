@@ -1,6 +1,6 @@
 # Implementation Tracker
 
-Last updated: 2026-12-28
+Last updated: 2026-12-29
 
 ## Status policy
 
@@ -21,7 +21,7 @@ Last updated: 2026-12-28
 | Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
 | Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
 | Core project contract | Implemented foundation slice | Manifest schema v1, capture/artifact records, typed mesh/cloud/splat metadata, origin/provenance enum, kind consistency and path/reference validation |
-| CLI | Implemented | `capabilities`, `init`, `validate`, `relief`, `capture-qa`, `sfm`, `dense-reconstruction`, `mesh-generation`, `validate-splat`, `validate-crs`; all commands run real core pipelines over image directories |
+| CLI | Implemented | `capabilities`, `init`, `validate`, `relief`, `capture-qa`, `sfm`, `dense-reconstruction`, `mesh-generation`, `validate-splat`, `validate-crs`, `validate-model-package`; all commands run real core pipelines over image directories |
 | HTTP API | Implemented | Loopback health/capability, `POST /api/v1/relief`, `POST /api/v1/splats/validate` (PLY body) and `POST /api/v1/crs/validate` endpoints |
 | MCP | Implemented | `capabilities`, `validate_project_manifest`, `extrude_mask` and `validate_crs` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
@@ -36,7 +36,7 @@ Last updated: 2026-12-28
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
 | Single-image deterministic relief | Implemented (mask input + extrusion) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via shared core, browser/WASM, CLI, loopback API and MCP; browser mask segmentation and production WebGL/WebGPU viewer remain planned; current preview is a bounded Canvas2D projection |
-| Single-image AI inference | Contract types implemented | Model package manifest, runtime adapter interface, preprocessing contracts for TripoSR/TripoSG/TRELLIS.2; browser ONNX/WebGPU experiment and model validation planned |
+| Single-image AI inference | Contract types implemented | Model package manifest, runtime adapter interface, preprocessing contracts for TripoSR/TripoSG/TRELLIS.2; model package inspection implemented (manifest validation, SHA-256 file verification, strict mode, CLI `validate-model-package`); browser ONNX/WebGPU experiment and model validation planned |
 | TRELLIS.2 1024-only strategy | Planned | No 512 selector; audit shared vs resolution-specific transformers; benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance |
 | GGUF quantization evaluation | Planned | Q4/Q5/Q6/Q8 with Q8 baseline; per-backend (CUDA/Vulkan/WebGPU) validation |
 | Component-aware model registry | Planned | On-demand loading/release; VRAM/RAM reporting |
@@ -61,6 +61,8 @@ Phase 1 browser slice is complete: projects persist and reopen with original cap
 ### Latest validation
 
 Working tree (header-driven splat PLY parser, byte-based viewer loaders, dedicated splat renderer, real-byte project save/reopen/delete, pending-model queue, cooperative reconstruction cancellation) passed local validation: `cargo fmt --all -- --check` (clean), `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (77 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; remaining warnings are dead-code notices for viewer methods not yet wired into the UI), and `cargo build -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (native binaries built). Splat parser tests cover header-driven property resolution, column reordering, `f_dc_*` vs RGB color, sigmoid opacity, quaternion/scale parsing, NaN/Inf rejection and binary-PLY rejection.
+
+Model package inspection (manifest validation, SHA-256 verification, strict mode) passed local validation: 89 core tests (0 failures), clippy clean on core/cli/server/mcp, `cargo check -p img2mesh-web --target wasm32-unknown-unknown` compiles. CLI `validate-model-package` verified end-to-end: valid package passes, tampered file rejected with size/hash mismatch, traversal path rejected, strict mode rejects undeclared files.
 
 
 ## Deterministic relief implementation

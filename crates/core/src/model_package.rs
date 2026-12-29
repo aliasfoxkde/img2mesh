@@ -3,8 +3,213 @@
 //! This module defines the typed boundary for model discovery, validation,
 //! download, execution and provenance recording across browser, native and
 //! remote execution backends.
+//!
+//! Package inspection follows the architecture contract: reject traversal
+//! paths, mismatched hashes, unexpected files in strict mode, incomplete
+//! packages and unsupported manifest versions. Inspection never executes
+//! model-supplied code.
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Errors produced while inspecting a model package.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ModelPackageError {
+    /// The manifest schema version is not supported by this build.
+    #[error(
+        "unsupported model package schema version {0}; this build supports {SUPPORTED_MODEL_PACKAGE_SCHEMA_VERSION}"
+    )]
+    UnsupportedSchemaVersion(u32),
+    /// A required identifier is empty.
+    #[error("model package {field} is empty")]
+    EmptyField { field: &'static str },
+    /// A package file path is unsafe (traversal, absolute, control characters).
+    #[error("unsafe package file path: {0}")]
+    UnsafeEntryPath(String),
+    /// Two package files declare the same relative path.
+    #[error("duplicate package file path: {0}")]
+    DuplicateEntryPath(String),
+    /// A package file declares a zero byte length.
+    #[error("package file {path} declares zero bytes")]
+    EmptyFile { path: String },
+    /// A package file declares an unknown role.
+    #[error("package file {path} has unknown role: {role}")]
+    UnknownRole { path: String, role: String },
+    /// A SHA-256 value is not 64 lowercase hex characters.
+    #[error("package file {path} has invalid sha256: {hash}")]
+    InvalidHash { path: String, hash: String },
+    /// The package declares no license records.
+    #[error("model package declares no license records")]
+    MissingLicenses,
+    /// A license record is missing its identifier.
+    #[error("license record for {asset_type} has empty license id")]
+    EmptyLicenseId { asset_type: String },
+    /// Attribution is missing source URLs or authorship.
+    #[error("model package attribution is incomplete")]
+    IncompleteAttribution,
+    /// A file listed in the manifest is absent from the package.
+    #[error("package file missing from package: {0}")]
+    MissingFile(String),
+    /// A file present in the package is not listed in the manifest (strict mode).
+    #[error("unexpected package file: {0}")]
+    UnexpectedFile(String),
+    /// A file's byte length does not match the manifest.
+    #[error("package file {path}: expected {expected} bytes, found {actual}")]
+    SizeMismatch {
+        path: String,
+        expected: u64,
+        actual: u64,
+    },
+    /// A file's SHA-256 does not match the manifest.
+    #[error("package file {path}: hash mismatch (expected {expected}, found {actual})")]
+    HashMismatch {
+        path: String,
+        expected: String,
+        actual: String,
+    },
+}
+
+/// The manifest schema version supported by this build.
+pub const SUPPORTED_MODEL_PACKAGE_SCHEMA_VERSION: u32 = 1;
+
+/// Roles a package file may declare.
+pub const PACKAGE_FILE_ROLES: [&str; 5] =
+    ["weights", "decoder", "config", "tokenizer", "auxiliary"];
+
+/// Validate a package file path: relative, no traversal, no control characters.
+fn validate_package_path(path: &str) -> Result<(), ModelPackageError> {
+    let unsafe_path = path.is_empty()
+        || path.starts_with('/')
+        || path.contains('\\')
+        || path.contains(':')
+        || path.chars().any(char::is_control)
+        || path
+            .split('/')
+            .any(|part| part.is_empty() || part == "." || part == "..");
+    if unsafe_path {
+        return Err(ModelPackageError::UnsafeEntryPath(path.to_string()));
+    }
+    Ok(())
+}
+
+/// Validate a SHA-256 value: 64 lowercase hex characters.
+fn validate_sha256(path: &str, hash: &str) -> Result<(), ModelPackageError> {
+    let valid = hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    if !valid {
+        return Err(ModelPackageError::InvalidHash {
+            path: path.to_string(),
+            hash: hash.to_string(),
+        });
+    }
+    Ok(())
+}
+
+impl ModelPackageManifest {
+    /// Validate the manifest structure and declared metadata.
+    ///
+    /// Checks schema version, required identifiers, file paths (no traversal,
+    /// no duplicates), hash format, roles, license records and attribution.
+    /// This never reads package files and never executes model-supplied code.
+    pub fn validate(&self) -> Result<(), ModelPackageError> {
+        if self.schema_version != SUPPORTED_MODEL_PACKAGE_SCHEMA_VERSION {
+            return Err(ModelPackageError::UnsupportedSchemaVersion(
+                self.schema_version,
+            ));
+        }
+        if self.model_id.trim().is_empty() {
+            return Err(ModelPackageError::EmptyField { field: "model_id" });
+        }
+        if self.family.id.trim().is_empty() {
+            return Err(ModelPackageError::EmptyField { field: "family.id" });
+        }
+        if self.version.trim().is_empty() {
+            return Err(ModelPackageError::EmptyField { field: "version" });
+        }
+        if self.files.is_empty() {
+            return Err(ModelPackageError::EmptyField { field: "files" });
+        }
+        let mut seen = std::collections::HashSet::new();
+        for file in &self.files {
+            validate_package_path(&file.path)?;
+            if !seen.insert(file.path.as_str()) {
+                return Err(ModelPackageError::DuplicateEntryPath(file.path.clone()));
+            }
+            if file.byte_length == 0 {
+                return Err(ModelPackageError::EmptyFile {
+                    path: file.path.clone(),
+                });
+            }
+            if !PACKAGE_FILE_ROLES.contains(&file.role.as_str()) {
+                return Err(ModelPackageError::UnknownRole {
+                    path: file.path.clone(),
+                    role: file.role.clone(),
+                });
+            }
+            validate_sha256(&file.path, &file.sha256)?;
+        }
+        if self.licenses.is_empty() {
+            return Err(ModelPackageError::MissingLicenses);
+        }
+        for license in &self.licenses {
+            if license.license_id.trim().is_empty() {
+                return Err(ModelPackageError::EmptyLicenseId {
+                    asset_type: license.asset_type.clone(),
+                });
+            }
+        }
+        if self.attribution.source_urls.is_empty() || self.attribution.authorship.trim().is_empty()
+        {
+            return Err(ModelPackageError::IncompleteAttribution);
+        }
+        Ok(())
+    }
+}
+
+/// Verify package files against a manifest: presence, byte length and SHA-256.
+///
+/// `files` maps relative package paths to their bytes. In strict mode, files
+/// present but not declared in the manifest are rejected. Hashes are computed
+/// over the provided bytes; no model-supplied code is executed.
+pub fn verify_package_files(
+    manifest: &ModelPackageManifest,
+    files: &std::collections::HashMap<String, Vec<u8>>,
+    strict: bool,
+) -> Result<(), ModelPackageError> {
+    manifest.validate()?;
+    for file in &manifest.files {
+        let data = files
+            .get(&file.path)
+            .ok_or_else(|| ModelPackageError::MissingFile(file.path.clone()))?;
+        if data.len() as u64 != file.byte_length {
+            return Err(ModelPackageError::SizeMismatch {
+                path: file.path.clone(),
+                expected: file.byte_length,
+                actual: data.len() as u64,
+            });
+        }
+        let mut hasher = Sha256::new();
+        hasher.update(data);
+        let actual = format!("{:x}", hasher.finalize());
+        if actual != file.sha256 {
+            return Err(ModelPackageError::HashMismatch {
+                path: file.path.clone(),
+                expected: file.sha256.clone(),
+                actual,
+            });
+        }
+    }
+    if strict {
+        for path in files.keys() {
+            if !manifest.files.iter().any(|f| &f.path == path) {
+                return Err(ModelPackageError::UnexpectedFile(path.clone()));
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Model family identifier.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -267,5 +472,183 @@ mod tests {
         let provider = InferenceProvider::WebGPU;
         let json = serde_json::to_string(&provider).unwrap();
         assert_eq!(json, "\"webgpu\"");
+    }
+
+    fn sample_file(path: &str, bytes: &[u8]) -> ModelPackageFile {
+        let mut hasher = Sha256::new();
+        hasher.update(bytes);
+        ModelPackageFile {
+            path: path.to_string(),
+            byte_length: bytes.len() as u64,
+            sha256: format!("{:x}", hasher.finalize()),
+            role: "weights".to_string(),
+            tensor_inventory: None,
+        }
+    }
+
+    fn sample_manifest() -> ModelPackageManifest {
+        ModelPackageManifest {
+            schema_version: SUPPORTED_MODEL_PACKAGE_SCHEMA_VERSION,
+            model_id: "triposr-fp16".to_string(),
+            family: ModelFamily {
+                id: "triposr".to_string(),
+                display_name: "TripoSR".to_string(),
+                upstream_repository: "https://github.com/VAST-AI-Research/TripoSR".to_string(),
+                upstream_revision: "abc123".to_string(),
+                task: "single-image-to-3d".to_string(),
+            },
+            version: "1.0.0".to_string(),
+            files: vec![sample_file("weights/model.bin", b"weights-bytes")],
+            architecture: serde_json::json!({}),
+            preprocessing: serde_json::json!({}),
+            supported_providers: vec![InferenceProvider::WebGPU],
+            required_operators: vec![],
+            licenses: vec![LicenseRecord {
+                asset_type: "weights".to_string(),
+                license_id: "MIT".to_string(),
+                license_url: "https://opensource.org/licenses/MIT".to_string(),
+                attribution: "VAST-AI-Research/TripoSR".to_string(),
+            }],
+            attribution: Attribution {
+                source_urls: vec!["https://github.com/VAST-AI-Research/TripoSR".to_string()],
+                authorship: "VAST AI Research".to_string(),
+                retrieval_date: "2026-12-28".to_string(),
+            },
+            baselines: vec![],
+        }
+    }
+
+    #[test]
+    fn test_valid_manifest_passes() {
+        assert_eq!(sample_manifest().validate(), Ok(()));
+    }
+
+    #[test]
+    fn test_unsupported_schema_version_rejected() {
+        let mut manifest = sample_manifest();
+        manifest.schema_version = 2;
+        assert_eq!(
+            manifest.validate(),
+            Err(ModelPackageError::UnsupportedSchemaVersion(2))
+        );
+    }
+
+    #[test]
+    fn test_traversal_path_rejected() {
+        for path in [
+            "../escape.bin",
+            "/absolute.bin",
+            "a/../../b.bin",
+            "a\\b.bin",
+        ] {
+            let mut manifest = sample_manifest();
+            manifest.files[0].path = path.to_string();
+            assert_eq!(
+                manifest.validate(),
+                Err(ModelPackageError::UnsafeEntryPath(path.to_string())),
+                "path {path:?} should be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn test_duplicate_paths_rejected() {
+        let mut manifest = sample_manifest();
+        manifest
+            .files
+            .push(sample_file("weights/model.bin", b"other"));
+        assert_eq!(
+            manifest.validate(),
+            Err(ModelPackageError::DuplicateEntryPath(
+                "weights/model.bin".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_invalid_hash_rejected() {
+        let mut manifest = sample_manifest();
+        manifest.files[0].sha256 = "not-a-hash".to_string();
+        assert!(matches!(
+            manifest.validate(),
+            Err(ModelPackageError::InvalidHash { .. })
+        ));
+    }
+
+    #[test]
+    fn test_unknown_role_rejected() {
+        let mut manifest = sample_manifest();
+        manifest.files[0].role = "executable".to_string();
+        assert!(matches!(
+            manifest.validate(),
+            Err(ModelPackageError::UnknownRole { .. })
+        ));
+    }
+
+    #[test]
+    fn test_missing_licenses_rejected() {
+        let mut manifest = sample_manifest();
+        manifest.licenses.clear();
+        assert_eq!(manifest.validate(), Err(ModelPackageError::MissingLicenses));
+    }
+
+    #[test]
+    fn test_verify_package_files_ok() {
+        let manifest = sample_manifest();
+        let mut files = std::collections::HashMap::new();
+        files.insert("weights/model.bin".to_string(), b"weights-bytes".to_vec());
+        assert_eq!(verify_package_files(&manifest, &files, true), Ok(()));
+    }
+
+    #[test]
+    fn test_verify_package_files_hash_mismatch() {
+        let manifest = sample_manifest();
+        let mut files = std::collections::HashMap::new();
+        // Same length as the declared content so the size check passes and
+        // the hash comparison is what fails.
+        files.insert("weights/model.bin".to_string(), b"weights-bytex".to_vec());
+        assert!(matches!(
+            verify_package_files(&manifest, &files, false),
+            Err(ModelPackageError::HashMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn test_verify_package_files_size_mismatch() {
+        let manifest = sample_manifest();
+        let mut files = std::collections::HashMap::new();
+        files.insert("weights/model.bin".to_string(), b"short".to_vec());
+        assert!(matches!(
+            verify_package_files(&manifest, &files, false),
+            Err(ModelPackageError::SizeMismatch { .. })
+        ));
+    }
+
+    #[test]
+    fn test_verify_package_files_missing_file() {
+        let manifest = sample_manifest();
+        let files = std::collections::HashMap::new();
+        assert_eq!(
+            verify_package_files(&manifest, &files, false),
+            Err(ModelPackageError::MissingFile(
+                "weights/model.bin".to_string()
+            ))
+        );
+    }
+
+    #[test]
+    fn test_verify_package_files_strict_rejects_unexpected() {
+        let manifest = sample_manifest();
+        let mut files = std::collections::HashMap::new();
+        files.insert("weights/model.bin".to_string(), b"weights-bytes".to_vec());
+        files.insert("extra/hidden.bin".to_string(), vec![0u8; 4]);
+        assert_eq!(
+            verify_package_files(&manifest, &files, true),
+            Err(ModelPackageError::UnexpectedFile(
+                "extra/hidden.bin".to_string()
+            ))
+        );
+        // Non-strict mode tolerates the extra file.
+        assert_eq!(verify_package_files(&manifest, &files, false), Ok(()));
     }
 }
