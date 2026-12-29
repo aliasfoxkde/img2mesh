@@ -19,6 +19,7 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 - Harden workspace and CI; commit lockfile and build instructions.
 - Build project create/save/reopen/migrate and asset storage (IndexedDB/OPFS).
+  - **Progress:** IndexedDB persistence implemented with save/list/load/delete operations and Studio UI integration. OPFS asset storage pending.
 - Decode selected images, preserve raw EXIF/XMP and normalize capture metadata.
 - Implement a typed browser viewer adapter and prove GLB mesh + PLY point-cloud rendering.
 - Implement a dedicated Gaussian-splat loader/renderer proof; test SOG/SPZ/PLY format options.
