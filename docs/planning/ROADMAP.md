@@ -79,40 +79,43 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 ## Phase 6 — Single-image-to-3D
 
-- Deterministic mask/silhouette relief and extrusion.
-- Native TripoSR reference baseline and exact preprocessing contract.
-- Browser ONNX/WebGPU experiment with model download, operator, memory and quality matrix.
-- Compare TripoSG and TRELLIS.2 on local/remote backends; review licensing separately.
-- Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
+**Completed:** Deterministic mask/silhouette relief and extrusion implemented via `extrude_binary_mask` in core crate, available through CLI, loopback HTTP API and MCP. Browser Studio exposes deterministic relief tool with Canvas2D preview and OBJ download.
+
+**Completed:** Model package contract types implemented with manifest schema, file inventory, license records, attribution and baseline references. Runtime adapter interface implemented with backend-neutral trait for WebGPU, CUDA and remote execution. Preprocessing contracts implemented for TripoSR (512×512), TripoSG (1024×1024) and TRELLIS.2 (1024×1024) with exact preprocessing steps (foreground isolation, alpha bounds cropping, square padding, subject framing, resizing, background compositing).
+
+**Research:** TripoSR browser ONNX/WebGPU experiment planned. Community converter reports ~485 MB INT8 triplane model plus 0.2 MB decoder. Model-on-demand, not a tiny app asset. Treat as experimental until independently validated.
+
+**Research:** TripoSG and TRELLIS.2 comparison on local/remote backends planned. TRELLIS.2 requires 4B parameters and documented Linux/NVIDIA setup with at least 24 GB GPU memory. Not a tiny browser model.
+
+**Planned:** Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
 
 **Exit:** deterministic relief works without AI; one AI model reliably generates full plausible objects on a documented support matrix.
 
 ## Phase 7 — Gaussian-splat scene workflow
 
-- Typed Gaussian representation, PLY/SOG/SPZ import and validation.
-- Dedicated viewer/worker loader; culling, transforms, selection and compression diagnostics.
-- Native/remote training/optimization from calibrated images and sparse camera initialization.
-- Browser optimization evaluated separately; rendering does not imply training support.
+**Completed:** Typed Gaussian representation implemented with `GaussianSplat` and `GaussianSplatCloud` contract types. PLY format parser implemented with validation for position, scale, rotation, color and opacity. Validation includes NaN/Inf checks, quaternion normalization warnings and bounding box computation.
+
+**Planned:** SOG/SPZ/SPLAT/KSPLAT format support. Dedicated viewer/worker loader with culling, transforms, selection and compression diagnostics.
+
+**Research:** Native/remote training/optimization from calibrated images and sparse camera initialization. Browser optimization evaluated separately; rendering does not imply training support.
 
 **Exit:** interoperable splat import/view/edit/export and documented native/remote training path.
 
 ## Phase 8 — Geospatial, API, CLI and MCP expansion
 
-- RTK/PPK, GCP adjustment, CRS conversion and residual reports.
-- Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants.
-- Full CLI inspect/import/reconstruct/resume/validate/export commands.
-- Durable Axum API job queue, worker scheduler, progress/cancel and retention.
-- MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
+**Completed:** CRS and georeferencing contract types implemented with `CoordinateReferenceSystem`, `VerticalDatum`, `GeoreferencingAccuracy`, `GroundControlPoint`, `GeoreferencingTransform`, `GeoreferencedArtifact`, `FlightPath` and `FlightWaypoint` types. Validation functions for CRS and GCP implemented.
+
+**Completed:** CLI expanded with `capture-qa`, `sfm`, `dense-reconstruction`, `mesh-generation`, `validate-splat` and `validate-crs` commands. Commands provide placeholder implementations with clear notes about required full implementation.
+
+**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Durable Axum API job queue, worker scheduler, progress/cancel and retention. MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 
 ## Phase 9 — Production hardening and release
 
-- Cross-platform builds, signing/checksums, SBOM, vulnerability and license audits.
-- Browser/device/a11y tests; memory, throughput and quality benchmarks.
-- Fuzz format parsers, archive handling, project migration and API boundaries.
-- Durable jobs, cancellation/recovery and large-data streaming.
-- Wiki publication, docs audit, release notes and reproducible release rehearsal.
+**Completed:** Benchmark fixtures documentation created with fixture categories for reconstruction pipeline, single-image-to-3D, Gaussian splat and geospatial validation. License audit documentation created with dependency license tracking, model package license verification and compliance checklist. Release packaging documentation created with build process, packaging steps, release checklist and distribution guidelines.
+
+**Planned:** Cross-platform builds, signing/checksums, SBOM, vulnerability and license audits. Browser/device/a11y tests; memory, throughput and quality benchmarks. Fuzz format parsers, archive handling, project migration and API boundaries. Durable jobs, cancellation/recovery and large-data streaming. Wiki publication, docs audit, release notes and reproducible release rehearsal.
 
 **Exit:** release-grade app with explicit compatibility, quality and limitation statements.
 

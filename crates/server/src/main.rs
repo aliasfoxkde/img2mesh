@@ -1,9 +1,14 @@
 use axum::{
     Json, Router,
+    body::Bytes,
     http::StatusCode,
     routing::{get, post},
 };
-use img2mesh_core::{BinaryMask, RuntimeCapabilities, extrude_binary_mask};
+use img2mesh_core::{
+    BinaryMask, RuntimeCapabilities, extrude_binary_mask,
+    gaussian_splat::{parse_ply_splats, validate_splat_cloud},
+    geospatial::{CoordinateReferenceSystem, validate_crs},
+};
 use serde_json::json;
 use std::net::SocketAddr;
 
@@ -11,6 +16,13 @@ use std::net::SocketAddr;
 struct ReliefRequest {
     mask: BinaryMask,
     depth: f32,
+}
+
+#[derive(serde::Deserialize)]
+struct CrsRequest {
+    epsg_code: Option<u32>,
+    name: String,
+    crs_type: img2mesh_core::geospatial::CrsType,
 }
 
 async fn relief(
@@ -27,6 +39,32 @@ async fn relief(
     })))
 }
 
+async fn validate_splat_ply(body: Bytes) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cloud = parse_ply_splats(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    let report = validate_splat_cloud(&cloud);
+    Ok(Json(serde_json::json!({
+        "valid": report.valid,
+        "splat_count": report.splat_count,
+        "errors": report.errors,
+        "warnings": report.warnings,
+        "bounding_box": cloud.bounding_box,
+    })))
+}
+
+async fn validate_crs_endpoint(
+    Json(request): Json<CrsRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let crs = CoordinateReferenceSystem {
+        epsg_code: request.epsg_code,
+        name: request.name,
+        crs_type: request.crs_type,
+        wkt: None,
+        proj_string: None,
+    };
+    validate_crs(&crs).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+    Ok(Json(json!({ "valid": true, "name": crs.name })))
+}
+
 async fn health() -> &'static str {
     "ok"
 }
@@ -41,6 +79,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/relief", post(relief))
+        .route("/api/v1/splats/validate", post(validate_splat_ply))
+        .route("/api/v1/crs/validate", post(validate_crs_endpoint))
         .route(
             "/",
             get(|| async { Json(json!({"service": "img2mesh", "status": "ready"})) }),

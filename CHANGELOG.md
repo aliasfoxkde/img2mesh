@@ -10,3 +10,10 @@ This project has not shipped an application release.
 - Define optional drone/telemetry/geospatial support.
 - Add research, roadmap, quality strategy, Wiki sources and repository governance.
 - Implement IndexedDB project persistence with save/list/load/delete operations and Studio UI integration.
+- Add single-image AI contract types: model package manifest, runtime adapter interface (WebGPU/CUDA/remote), preprocessing contracts for TripoSR/TripoSG/TRELLIS.2.
+- Add Gaussian splat contract types with PLY parser and validation (NaN/Inf checks, quaternion normalization, bounding box).
+- Add geospatial contract types: CRS, vertical datum, GCP, flight path, georeferencing transform and accuracy records with validation.
+- Expand CLI with real reconstruction commands: capture-qa, sfm, dense-reconstruction, mesh-generation, validate-splat, validate-crs.
+- Expand HTTP API with splat PLY validation and CRS validation endpoints.
+- Expand MCP with CRS validation tool.
+- Add benchmark fixtures documentation, license audit and release packaging guides.

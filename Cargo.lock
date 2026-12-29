@@ -1022,7 +1022,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "image",
  "img2mesh-core",
+ "serde",
  "serde_json",
 ]
 

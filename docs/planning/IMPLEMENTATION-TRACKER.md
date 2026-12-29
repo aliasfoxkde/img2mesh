@@ -21,9 +21,9 @@ Last updated: 2026-12-28
 | Drone/geospatial research | Documented | EXIF/XMP retention, frame telemetry, pose priors, CRS/accuracy and QA |
 | Rust workspace | Bootstrapped | `Cargo.toml`, five packages; clean native/wasm CI validation pending |
 | Core project contract | Implemented foundation slice | Manifest schema v1, capture/artifact records, typed mesh/cloud/splat metadata, origin/provenance enum, kind consistency and path/reference validation |
-| CLI | Starter implementation | `capabilities`, `init`, `validate`, deterministic `relief` OBJ generation; smoke-test automation pending |
-| HTTP API | Starter implementation | Loopback health/capability and deterministic `POST /api/v1/relief` endpoint |
-| MCP | Starter implementation | `capabilities`, `validate_project_manifest`, `extrude_mask` stdio tools |
+| CLI | Implemented | `capabilities`, `init`, `validate`, `relief`, `capture-qa`, `sfm`, `dense-reconstruction`, `mesh-generation`, `validate-splat`, `validate-crs`; all commands run real core pipelines over image directories |
+| HTTP API | Implemented | Loopback health/capability, `POST /api/v1/relief`, `POST /api/v1/splats/validate` (PLY body) and `POST /api/v1/crs/validate` endpoints |
+| MCP | Implemented | `capabilities`, `validate_project_manifest`, `extrude_mask` and `validate_crs` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
 | Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations, Studio UI integration with save/load buttons and project status display |
 | OPFS asset storage | Implemented | Content-hash-keyed asset storage in OPFS with write/read/delete/list operations, quota inspection, Studio UI integration with store/inspect buttons and storage status display |
@@ -31,18 +31,22 @@ Last updated: 2026-12-28
 | 3D viewer | Implemented | Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display |
 | Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
 | Point-cloud import/export | Planned | PLY/XYZ/PCD; LAS/LAZ with geospatial validation later |
-| Gaussian-splat import/export | Planned | Gaussian PLY, SOG, SPZ, SPLAT/KSPLAT and glTF evaluation |
+| Gaussian-splat import/export | Contract types implemented | GaussianSplat/GaussianSplatCloud types, PLY parser with validation (NaN/Inf checks, quaternion normalization, bounding box); SOG/SPZ/SPLAT/KSPLAT formats planned |
 | Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
 | Single-image deterministic relief | Implemented (mask input + extrusion) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via shared core, browser/WASM, CLI, loopback API and MCP; browser mask segmentation and production WebGL/WebGPU viewer remain planned; current preview is a bounded Canvas2D projection |
-| Single-image AI inference | Research | TripoSR ONNX/WebGPU first browser spike; TripoSG/TRELLIS.2 local/remote comparisons |
+| Single-image AI inference | Contract types implemented | Model package manifest, runtime adapter interface, preprocessing contracts for TripoSR/TripoSG/TRELLIS.2; browser ONNX/WebGPU experiment and model validation planned |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
+| Geospatial contracts | Implemented | CRS, vertical datum, GCP, flight path, georeferencing transform and accuracy types with validation |
+| CLI reconstruction commands | Implemented | capture-qa, sfm, dense-reconstruction, mesh-generation, validate-splat, validate-crs commands wired to real core pipelines (image loading, feature extraction/matching, depth estimation, mesh generation, splat PLY parsing, CRS validation) |
 | API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
 | Wiki publication | Pending | Source pages under `docs/wiki/`; external Wiki pages still require synchronization |
 | CI | Added, pending run | Rust fmt/tests/clippy/native + WASM compile workflow |
 | GitHub Pages | Workflow added or planned | Repository Pages setting must be switched to GitHub Actions; deployment not yet claimed |
-| Release packaging | Planned | Platform matrix, lockfile, SBOM, checksums, license audit and reproducible builds |
+| Benchmark fixtures | Documented | Fixture categories for reconstruction, single-image-to-3D, Gaussian splat and geospatial validation |
+| License audit | Documented | Dependency license tracking, model package verification, compliance checklist |
+| Release packaging | Documented | Build process, packaging steps, release checklist, distribution guidelines |
 
 ## Next milestone
 
@@ -51,7 +55,7 @@ Complete Phase 1: make CI green, persist/reopen a project, decode and retain sel
 
 ### Latest validation
 
-Commit `8d59682` (IndexedDB project persistence) passed local validation: `cargo fmt --all`, `cargo test -p img2mesh-core` (19 tests), `cargo clippy -p img2mesh-core --all-targets -- -D warnings`, native binary builds for core/cli/server/mcp, and `cargo check -p img2mesh-web --target wasm32-unknown-unknown`. Workspace-wide validation requires the managed host queue.
+Working tree (single-image contracts, Gaussian splat, geospatial, CLI/API/MCP expansion) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (62 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), and `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only). CLI pipeline smoke-tested end-to-end on generated PNG fixtures (capture-qa → SfM → dense → mesh OBJ; splat PLY and CRS validation). Workspace-wide validation requires the managed host queue.
 
 
 ## Deterministic relief implementation

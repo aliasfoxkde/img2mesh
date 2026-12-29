@@ -1,4 +1,7 @@
-use img2mesh_core::{BinaryMask, ProjectManifest, RuntimeCapabilities, extrude_binary_mask};
+use img2mesh_core::{
+    BinaryMask, ProjectManifest, RuntimeCapabilities, extrude_binary_mask,
+    geospatial::{CoordinateReferenceSystem, validate_crs},
+};
 use rmcp::{
     ServiceExt, handler::server::wrapper::Parameters, schemars, tool, tool_router, transport::stdio,
 };
@@ -7,6 +10,16 @@ use rmcp::{
 struct ValidateManifestArgs {
     /// Complete JSON contents of a project manifest.
     manifest_json: String,
+}
+
+#[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
+struct ValidateCrsArgs {
+    /// CRS name (e.g., "WGS 84").
+    name: String,
+    /// EPSG code (e.g., 4326); optional.
+    epsg_code: Option<u32>,
+    /// CRS type: "geographic", "projected" or "local".
+    crs_type: String,
 }
 
 #[derive(Debug, serde::Deserialize, schemars::JsonSchema)]
@@ -45,6 +58,33 @@ impl Img2MeshMcp {
             Err(error) => format!("Manifest JSON is invalid: {error}"),
         }
     }
+    #[tool(
+        description = "Validate a coordinate reference system definition (name, optional EPSG code, type) and report errors."
+    )]
+    fn validate_crs(&self, Parameters(args): Parameters<ValidateCrsArgs>) -> String {
+        let crs_type = match args.crs_type.as_str() {
+            "geographic" => img2mesh_core::geospatial::CrsType::Geographic,
+            "projected" => img2mesh_core::geospatial::CrsType::Projected,
+            "local" => img2mesh_core::geospatial::CrsType::Local,
+            other => {
+                return format!(
+                    "Unknown CRS type '{other}' (expected geographic, projected or local)"
+                );
+            }
+        };
+        let crs = CoordinateReferenceSystem {
+            epsg_code: args.epsg_code,
+            name: args.name.clone(),
+            crs_type,
+            wkt: None,
+            proj_string: None,
+        };
+        match validate_crs(&crs) {
+            Ok(()) => format!("CRS '{}' is valid", args.name),
+            Err(error) => format!("CRS validation failed: {error}"),
+        }
+    }
+
     #[tool(
         description = "Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ mesh. This does not infer hidden surfaces."
     )]
