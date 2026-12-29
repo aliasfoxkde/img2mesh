@@ -119,10 +119,8 @@ fn alpha_shapes_reconstruction(
             let p1 = &vertices[i];
             let p2 = &vertices[i + 1];
 
-            let dist = ((p1[0] - p2[0]).powi(2)
-                + (p1[1] - p2[1]).powi(2)
-                + (p1[2] - p2[2]).powi(2))
-            .sqrt() as f32;
+            let dist = ((p1[0] - p2[0]).powi(2) + (p1[1] - p2[1]).powi(2) + (p1[2] - p2[2]).powi(2))
+                .sqrt() as f32;
 
             if dist < settings.alpha * 10.0 {
                 triangles.push([i as u32, (i + 1) as u32, (i + 2) as u32]);

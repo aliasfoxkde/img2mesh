@@ -5,11 +5,16 @@
 
 pub mod capture_qa;
 pub mod dense_reconstruction;
+pub mod gaussian_splat;
+pub mod geospatial;
 pub mod image_decode;
 pub mod mesh_generation;
+pub mod model_package;
+pub mod preprocessing;
 pub mod project;
 pub mod reconstruction;
 pub mod relief;
+pub mod runtime_adapter;
 pub mod sfm;
 pub mod viewer;
 

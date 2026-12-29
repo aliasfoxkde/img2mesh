@@ -244,7 +244,6 @@ pub struct PipelineSettings {
     pub surface_reconstruction: SurfaceReconstructionSettings,
 }
 
-
 /// Capture QA settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureQaSettings {
