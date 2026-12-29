@@ -78,10 +78,12 @@ Current tools:
 - `list_jobs`: lists all jobs in the shared store ordered by creation time.
 - `cancel_job`: requests cancellation of a queued or running job.
 - `job_artifact`: returns the artifact contents of a completed job.
+- `inspect_project`: validates a project manifest inside the allowed project root and reports project, capture and artifact summaries as JSON. Read-only.
+- `export_project`: writes a bounded ZIP project archive (manifest plus every referenced capture and artifact file) to a path inside the allowed project root.
 
 The MCP interface reads the same `IMG2MESH_JOBS_DIR` as the HTTP API server, so job tools operate on the shared store. Job execution still requires a running worker (the API server spawns one).
 
-Future tools may expose project inspection, capture QA and export. Require an explicit allowed project root, canonical path checks, bounded input sizes, resource budgets and user consent for remote data transfer. Do not expose arbitrary shell execution or unrestricted filesystem access.
+The project tools are sandboxed: `IMG2MESH_PROJECT_ROOT` must be set explicitly (no implicit filesystem access), every path is canonicalized and must resolve inside the root, the manifest is capped at 10 MiB, and archive export is bounded to 4096 files / 512 MiB total. Future tools may expose capture QA and mid-execution checkpoints. Require explicit allowed roots, canonical path checks, bounded input sizes, resource budgets and user consent for remote data transfer. Do not expose arbitrary shell execution or unrestricted filesystem access.
 
 ## Configuration and secrets
 

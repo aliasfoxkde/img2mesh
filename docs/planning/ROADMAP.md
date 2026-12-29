@@ -127,7 +127,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** GCP adjustment: least-squares fitting of affine 3×4 parameters (per-coordinate normal equations with partial-pivoting solver) and Helmert 7 parameters (Gauss-Newton with numerical Jacobian, centroid/RMS-radius initial estimate) from `GcpObservation` pairs via `fit_transform_parameters`; CLI `fit-transform` command writes a complete `GeoreferencingTransform` JSON with `residual_error_m` from the fitted residual report. Verified by 7 new core unit tests (21 geospatial, 131 workspace) and live CLI runs (affine and Helmert fits with zero residual on exact GCPs, round-trip through `georeference`, clear errors for unsupported types and missing files).
 
-**Planned:** RTK/PPK priors, CRS conversion. Georeferenced meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP project inspection and export tools with filesystem sandbox and bounded inputs.
+**Completed:** MCP project inspection and export tools with filesystem sandbox and bounded inputs: `inspect_project` (manifest validation plus project/capture/artifact summary JSON) and `export_project` (bounded ZIP archive of manifest plus every referenced capture and artifact file). Sandboxed by an explicit `IMG2MESH_PROJECT_ROOT`, canonical path checks that reject escapes, a 10 MiB manifest cap and 4096-file / 512 MiB export bounds. Verified by a live stdio end-to-end run (inspect summary, archive round-trip through the core reader, escape rejection, missing-root rejection).
+
+**Planned:** RTK/PPK priors, CRS conversion. Georeferenced meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 
