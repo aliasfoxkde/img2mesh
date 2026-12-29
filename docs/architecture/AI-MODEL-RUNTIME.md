@@ -103,3 +103,28 @@ Use FP32/FP16/INT8 or model-specific quantization only after the measured gates 
 ## Licensing
 
 Code, weights, segmentation assets, auxiliary decoders, training data and bundled samples may have different terms. Keep machine-readable per-file/per-family license inventory. A package is not redistributable by default simply because its upstream source repository is public.
+
+## License attribution requirements
+
+Every model package must record:
+
+- **Code license:** SPDX identifier and source URL for the model implementation code (e.g., MIT, Apache-2.0, custom research license).
+- **Weight license:** SPDX identifier or explicit terms for the trained weights. Many research models use non-commercial or research-only licenses (e.g., CC-BY-NC-4.0, custom academic licenses).
+- **Auxiliary asset licenses:** Separate records for decoders, tokenizers, segmentation models, normalization statistics and bundled samples.
+- **Training data license:** When known, record the dataset license and any restrictions on derived outputs.
+- **Attribution:** Author names, institution, upstream repository, revision commit and retrieval date.
+- **Redistribution terms:** Whether the package may be redistributed, mirrored or cached by third parties. Some models prohibit redistribution even when the source code is public.
+- **Commercial use:** Explicit statement of whether commercial use is permitted, restricted or requires separate agreement.
+
+The manifest must include a `licenses[]` array with one record per asset category. Validation rejects packages with missing license records or incompatible license combinations (e.g., non-commercial weights bundled with permissive code without explicit attribution).
+
+## Quantization and derivative works
+
+Quantized models (GGUF Q4/Q5/Q6/Q8, INT8, FP16) are derivative works. Each quantization variant must:
+
+- Inherit the original weight license and add a quantization-specific record.
+- Document the quantization method, tool and version.
+- Record whether the quantized variant may be redistributed under the original terms or requires separate permission.
+- Include parity evidence (quality, memory, performance) per the precision and parity section.
+
+GGUF quantization does not change the underlying model license. A Q8 baseline must be validated before lower-precision variants are accepted.

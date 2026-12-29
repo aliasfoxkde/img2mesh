@@ -87,6 +87,16 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Research:** TripoSG and TRELLIS.2 comparison on local/remote backends planned. TRELLIS.2 requires 4B parameters and documented Linux/NVIDIA setup with at least 24 GB GPU memory. Not a tiny browser model.
 
+**Planned:** TRELLIS.2 1024-only output strategy. No 512 selector; audit shared vs resolution-specific transformers. Benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance.
+
+**Planned:** Q4/Q5/Q6/Q8 GGUF quantization evaluation with Q8 baseline and per-backend (CUDA/Vulkan/WebGPU) validation.
+
+**Planned:** Component-aware model registry with on-demand loading/release and VRAM/RAM reporting.
+
+**Planned:** Backend-neutral inference interface distinguishing true in-browser WebGPU from local/remote execution.
+
+**Planned:** Reproducible benchmark + documentation updates (architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff) with license attribution.
+
 **Planned:** Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
 
 **Exit:** deterministic relief works without AI; one AI model reliably generates full plausible objects on a documented support matrix.

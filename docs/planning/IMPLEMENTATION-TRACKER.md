@@ -37,6 +37,11 @@ Last updated: 2026-12-28
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
 | Single-image deterministic relief | Implemented (mask input + extrusion) | Bounded binary-mask extrusion to closed triangle mesh/OBJ via shared core, browser/WASM, CLI, loopback API and MCP; browser mask segmentation and production WebGL/WebGPU viewer remain planned; current preview is a bounded Canvas2D projection |
 | Single-image AI inference | Contract types implemented | Model package manifest, runtime adapter interface, preprocessing contracts for TripoSR/TripoSG/TRELLIS.2; browser ONNX/WebGPU experiment and model validation planned |
+| TRELLIS.2 1024-only strategy | Planned | No 512 selector; audit shared vs resolution-specific transformers; benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance |
+| GGUF quantization evaluation | Planned | Q4/Q5/Q6/Q8 with Q8 baseline; per-backend (CUDA/Vulkan/WebGPU) validation |
+| Component-aware model registry | Planned | On-demand loading/release; VRAM/RAM reporting |
+| Backend-neutral inference interface | Planned | Distinguish true in-browser WebGPU from local/remote execution |
+| Reproducible benchmark + documentation | Planned | Architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff updates with license attribution |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
 | Geospatial contracts | Implemented | CRS, vertical datum, GCP, flight path, georeferencing transform and accuracy types with validation |
 | CLI reconstruction commands | Implemented | capture-qa, sfm, dense-reconstruction, mesh-generation, validate-splat, validate-crs commands wired to real core pipelines (image loading, feature extraction/matching, depth estimation, mesh generation, splat PLY parsing, CRS validation) |
@@ -55,7 +60,7 @@ Complete Phase 1: make CI green, persist/reopen a project, decode and retain sel
 
 ### Latest validation
 
-Working tree (single-image contracts, Gaussian splat, geospatial, CLI/API/MCP expansion, artifact interchange adapters) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (73 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), and `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only). CLI pipeline smoke-tested end-to-end on generated PNG fixtures (capture-qa → SfM → dense → mesh OBJ → PLY/XYZ/STL export → OBJ round trip; splat PLY and CRS validation). Workspace-wide validation requires the managed host queue.
+Working tree (GLB parser, fixtures, viewer wiring, amended handoff phases, license attribution) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (77 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only), and `cargo build -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (native binaries built). GLB parser tests verify tetrahedron mesh parsing, magic detection, bad magic rejection and truncated file handling. Fixture files validated: tetrahedron.glb (1128 bytes), point-grid.ply (794 bytes), splat-cluster.ply (1322 bytes). Workspace-wide validation requires the managed host queue.
 
 
 ## Deterministic relief implementation

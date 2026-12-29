@@ -18,3 +18,8 @@ This project has not shipped an application release.
 - Expand MCP with CRS validation tool.
 - Add benchmark fixtures documentation, license audit and release packaging guides.
 - Add mesh and point-cloud interchange adapters (`artifact_io`): OBJ/STL import and export, PLY/XYZ point-cloud import and export, CLI `export-artifact` command.
+- Add minimal GLB (glTF binary) parser with POSITION/NORMAL/TEXCOORD_0 attributes and indices (BYTE/UNSIGNED_BYTE/SHORT/UNSIGNED_SHORT/UNSIGNED_INT/FLOAT component types).
+- Add checked-in fixtures: tetrahedron GLB mesh, 5×5 colored PLY point cloud, 8-splat cluster PLY.
+- Wire browser viewer: fixture loading buttons (GLB mesh, PLY cloud, splat PLY), reconstruction-to-viewer loading, settings controls (background color, grid, axes) with apply button.
+- Record amended handoff phases in roadmap and tracker: TRELLIS.2 1024-only strategy, GGUF quantization evaluation, component-aware model registry, backend-neutral inference interface, reproducible benchmark + documentation.
+- Add license attribution requirements to AI-MODEL-RUNTIME architecture: per-asset license records, redistribution terms, commercial use statements, quantization derivative works.

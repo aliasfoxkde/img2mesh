@@ -882,6 +882,180 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         });
     };
 
+    // Load fixture assets into viewer
+    let on_load_fixture = move |fixture_name: &'static str| {
+        VIEWER_HANDLE.with(|h| {
+            if let Some(viewer) = h.borrow_mut().as_mut() {
+                set_viewer_status.set(format!("Loading fixture: {fixture_name}…"));
+
+                // Embed fixture data at compile time
+                let fixture_data: &[u8] = match fixture_name {
+                    "tetrahedron.glb" => {
+                        include_bytes!("../../../examples/fixtures/tetrahedron.glb")
+                    }
+                    "point-grid.ply" => include_bytes!("../../../examples/fixtures/point-grid.ply"),
+                    "splat-cluster.ply" => {
+                        include_bytes!("../../../examples/fixtures/splat-cluster.ply")
+                    }
+                    _ => {
+                        set_viewer_status.set(format!("Unknown fixture: {fixture_name}"));
+                        return;
+                    }
+                };
+
+                // Detect format and load appropriately
+                let format = img2mesh_core::artifact_io::detect_mesh_format(fixture_data);
+                match format {
+                    Some(img2mesh_core::artifact_io::MeshFormat::Glb)
+                    | Some(img2mesh_core::artifact_io::MeshFormat::Obj)
+                    | Some(img2mesh_core::artifact_io::MeshFormat::Stl) => {
+                        let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                            asset_id: fixture_name.to_string(),
+                            kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
+                            source: String::from_utf8_lossy(fixture_data).to_string(),
+                            display_name: Some(fixture_name.to_string()),
+                        };
+                        match viewer.load_mesh(&handle) {
+                            Ok(()) => set_viewer_status
+                                .set(format!("Loaded mesh fixture: {fixture_name}")),
+                            Err(e) => set_viewer_status.set(format!("Failed to load mesh: {e}")),
+                        }
+                    }
+                    _ => {
+                        // Try point cloud or splat
+                        if fixture_name.ends_with(".ply") {
+                            // Check if it's a splat file (has f_dc_ properties)
+                            let text = String::from_utf8_lossy(fixture_data);
+                            if text.contains("f_dc_0") {
+                                let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                                    asset_id: fixture_name.to_string(),
+                                    kind: img2mesh_core::viewer::ViewerAssetKind::GaussianSplat,
+                                    source: String::from_utf8_lossy(fixture_data).to_string(),
+                                    display_name: Some(fixture_name.to_string()),
+                                };
+                                match viewer.load_splat(&handle) {
+                                    Ok(()) => set_viewer_status
+                                        .set(format!("Loaded splat fixture: {fixture_name}")),
+                                    Err(e) => {
+                                        set_viewer_status.set(format!("Failed to load splats: {e}"))
+                                    }
+                                }
+                            } else {
+                                let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                                    asset_id: fixture_name.to_string(),
+                                    kind: img2mesh_core::viewer::ViewerAssetKind::PointCloud,
+                                    source: String::from_utf8_lossy(fixture_data).to_string(),
+                                    display_name: Some(fixture_name.to_string()),
+                                };
+                                match viewer.load_point_cloud(&handle) {
+                                    Ok(()) => set_viewer_status
+                                        .set(format!("Loaded point cloud fixture: {fixture_name}")),
+                                    Err(e) => set_viewer_status
+                                        .set(format!("Failed to load point cloud: {e}")),
+                                }
+                            }
+                        } else {
+                            set_viewer_status
+                                .set(format!("Unsupported fixture format: {fixture_name}"));
+                        }
+                    }
+                }
+            } else {
+                set_viewer_status
+                    .set("Viewer not initialized. Click 'Initialize viewer' first.".to_string());
+            }
+        });
+    };
+
+    // Load reconstruction results into viewer
+    let on_load_reconstruction_to_viewer = move |_| {
+        VIEWER_HANDLE.with(|h| {
+            if let Some(viewer) = h.borrow_mut().as_mut() {
+                // Try mesh first, then point cloud
+                if let Some(mesh) = reconstruction_mesh.get() {
+                    set_viewer_status.set("Loading reconstruction mesh…".to_string());
+                    let obj = img2mesh_core::artifact_io::export_mesh_obj(&mesh);
+                    let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                        asset_id: "reconstruction-mesh".to_string(),
+                        kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
+                        source: obj,
+                        display_name: Some("Reconstruction Mesh".to_string()),
+                    };
+                    match viewer.load_mesh(&handle) {
+                        Ok(()) => set_viewer_status.set("Reconstruction mesh loaded.".to_string()),
+                        Err(e) => set_viewer_status.set(format!("Failed to load mesh: {e}")),
+                    }
+                } else if let Some(cloud) = reconstruction_point_cloud.get() {
+                    set_viewer_status.set("Loading reconstruction point cloud…".to_string());
+                    match viewer.load_point_cloud_data(&cloud.positions, &cloud.colors) {
+                        Ok(()) => {
+                            set_viewer_status.set("Reconstruction point cloud loaded.".to_string())
+                        }
+                        Err(e) => set_viewer_status.set(format!("Failed to load point cloud: {e}")),
+                    }
+                } else {
+                    set_viewer_status.set(
+                        "No reconstruction results available. Run reconstruction first."
+                            .to_string(),
+                    );
+                }
+            } else {
+                set_viewer_status
+                    .set("Viewer not initialized. Click 'Initialize viewer' first.".to_string());
+            }
+        });
+    };
+
+    // Update viewer settings from UI controls
+    let on_update_viewer_settings = move |_| {
+        VIEWER_HANDLE.with(|h| {
+            if let Some(viewer) = h.borrow_mut().as_mut() {
+                // Read settings from DOM
+                let bg_color_input = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("viewer-bg-color"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok());
+                let show_grid_input = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("viewer-show-grid"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok());
+                let show_axes_input = web_sys::window()
+                    .and_then(|w| w.document())
+                    .and_then(|d| d.get_element_by_id("viewer-show-axes"))
+                    .and_then(|e| e.dyn_into::<web_sys::HtmlInputElement>().ok());
+
+                let mut settings = img2mesh_core::viewer::SceneSettings::default();
+
+                // Parse background color (hex format: #rrggbb)
+                if let Some(input) = bg_color_input {
+                    let hex = input.value();
+                    if hex.len() == 7 && hex.starts_with('#') {
+                        if let Ok(r) = u8::from_str_radix(&hex[1..3], 16) {
+                            if let Ok(g) = u8::from_str_radix(&hex[3..5], 16) {
+                                if let Ok(b) = u8::from_str_radix(&hex[5..7], 16) {
+                                    settings.background_color =
+                                        [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(input) = show_grid_input {
+                    settings.show_grid = input.checked();
+                }
+                if let Some(input) = show_axes_input {
+                    settings.show_axes = input.checked();
+                }
+
+                match viewer.update_settings(&settings) {
+                    Ok(()) => set_viewer_status.set("Viewer settings updated.".to_string()),
+                    Err(e) => set_viewer_status.set(format!("Failed to update settings: {e}")),
+                }
+            }
+        });
+    };
+
     // Load relief mesh into viewer
     let on_load_relief_to_viewer = move |_| {
         if let Some(mesh) = relief_mesh.get() {
@@ -893,11 +1067,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     let handle = img2mesh_core::viewer::ViewerAssetHandle {
                         asset_id: "relief-mesh".to_string(),
                         kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
-                        source: format!(
-                            "vertices: {}, triangles: {}",
-                            mesh.vertices.len(),
-                            mesh.triangles.len()
-                        ),
+                        source: mesh.to_obj(),
                         display_name: Some("Relief Mesh".to_string()),
                     };
 
@@ -1063,8 +1233,12 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <p>"Inspect meshes, point clouds and Gaussian splats with a production Three.js renderer. Load assets from the relief tool or import existing 3D files."</p>
                                 </div>
                                 <div class="viewer-controls">
-                                    <button class="button button-secondary" on:click=on_load_relief_to_viewer>"Load relief mesh"</button>
                                     <button class="button button-secondary" on:click=on_viewer_tab_selected>"Initialize viewer"</button>
+                                    <button class="button button-secondary" on:click=on_load_relief_to_viewer>"Load relief mesh"</button>
+                                    <button class="button button-secondary" on:click=on_load_reconstruction_to_viewer>"Load reconstruction"</button>
+                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("tetrahedron.glb")>"Fixture: GLB mesh"</button>
+                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("point-grid.ply")>"Fixture: PLY cloud"</button>
+                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("splat-cluster.ply")>"Fixture: splat PLY"</button>
                                     <button class="button button-secondary" on:click=on_reset_camera>"Reset camera"</button>
                                     <button class="button button-secondary" on:click=on_frame_asset>"Frame asset"</button>
                                 </div>
@@ -1087,6 +1261,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                         <label class="field-label" for="viewer-show-axes">"Show axes"</label>
                                         <input id="viewer-show-axes" type="checkbox" checked />
                                     </div>
+                                    <button class="button button-secondary" on:click=on_update_viewer_settings>"Apply settings"</button>
                                 </div>
                             </div>
                         }.into_any()

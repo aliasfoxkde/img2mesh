@@ -37,6 +37,7 @@ pub enum PointCloudFormat {
 pub enum MeshFormat {
     Obj,
     Stl,
+    Glb,
 }
 
 /// A point cloud imported from an interchange file.
@@ -163,6 +164,7 @@ pub fn parse_mesh(data: &[u8], format: MeshFormat) -> Result<ImportedMesh, Artif
     match format {
         MeshFormat::Obj => parse_obj(data),
         MeshFormat::Stl => parse_stl(data),
+        MeshFormat::Glb => parse_glb(data),
     }
 }
 
@@ -810,13 +812,295 @@ pub fn export_mesh_stl(mesh: &MeshGenerationResult) -> Vec<u8> {
     export_stl_parts(&mesh.vertices, &mesh.triangles)
 }
 
+/// Parse a GLB (glTF binary) mesh file.
+///
+/// This is a minimal parser that extracts mesh geometry from the first mesh
+/// primitive. It supports POSITION, NORMAL, TEXCOORD_0 attributes and indices
+/// with component types 5120 (BYTE), 5121 (UNSIGNED_BYTE), 5122 (SHORT),
+/// 5123 (UNSIGNED_SHORT), 5125 (UNSIGNED_INT) and 5126 (FLOAT).
+///
+/// Limitations: single primitive per mesh, no skeletal animation, no
+/// morph targets, no KHR extensions, no texture loading.
+fn parse_glb(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
+    // GLB header: magic (0x46546C67), version (2), length.
+    if data.len() < 12 {
+        return Err(ArtifactIoError::Malformed(
+            "GLB file too short for header".to_string(),
+        ));
+    }
+    let magic = u32::from_le_bytes(data[0..4].try_into().unwrap());
+    if magic != 0x46546C67 {
+        return Err(ArtifactIoError::Malformed("GLB magic mismatch".to_string()));
+    }
+    let version = u32::from_le_bytes(data[4..8].try_into().unwrap());
+    if version != 2 {
+        return Err(ArtifactIoError::Malformed(format!(
+            "unsupported GLB version {version}"
+        )));
+    }
+    let total_length = u32::from_le_bytes(data[8..12].try_into().unwrap()) as usize;
+    if data.len() < total_length {
+        return Err(ArtifactIoError::Malformed(
+            "GLB file shorter than declared length".to_string(),
+        ));
+    }
+
+    // Parse chunks.
+    let mut offset = 12;
+    let mut json_chunk: Option<&[u8]> = None;
+    let mut bin_chunk: Option<&[u8]> = None;
+    while offset + 8 <= data.len() {
+        let chunk_length =
+            u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap()) as usize;
+        let chunk_type = u32::from_le_bytes(data[offset + 4..offset + 8].try_into().unwrap());
+        offset += 8;
+        if offset + chunk_length > data.len() {
+            return Err(ArtifactIoError::UnexpectedEof);
+        }
+        let chunk_data = &data[offset..offset + chunk_length];
+        match chunk_type {
+            0x4E4F534A => json_chunk = Some(chunk_data), // "JSON"
+            0x004E4942 => bin_chunk = Some(chunk_data),  // "BIN\0"
+            _ => {}                                      // Skip unknown chunks.
+        }
+        offset += chunk_length;
+    }
+
+    let json_data = json_chunk
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB missing JSON chunk".to_string()))?;
+    let json: serde_json::Value = serde_json::from_slice(json_data)
+        .map_err(|e| ArtifactIoError::Malformed(format!("GLB JSON parse error: {e}")))?;
+
+    // Extract the first mesh's first primitive.
+    let meshes = json["meshes"]
+        .as_array()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB missing meshes array".to_string()))?;
+    let first_mesh = meshes
+        .first()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB has no meshes".to_string()))?;
+    let primitives = first_mesh["primitives"]
+        .as_array()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB mesh has no primitives".to_string()))?;
+    let primitive = primitives
+        .first()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB primitive is empty".to_string()))?;
+
+    let attributes = &primitive["attributes"];
+    let accessors = json["accessors"]
+        .as_array()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB missing accessors array".to_string()))?;
+    let buffer_views = json["bufferViews"]
+        .as_array()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB missing bufferViews array".to_string()))?;
+    let buffers = json["buffers"]
+        .as_array()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB missing buffers array".to_string()))?;
+
+    // Extract POSITION (required).
+    let position_accessor_idx = attributes["POSITION"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("GLB primitive missing POSITION".to_string()))?;
+    let positions = extract_accessor_data(
+        accessors,
+        buffer_views,
+        buffers,
+        bin_chunk,
+        position_accessor_idx as usize,
+        3, // VEC3
+    )?;
+
+    // Extract NORMAL (optional).
+    let normals = if let Some(normal_idx) = attributes["NORMAL"].as_u64() {
+        extract_accessor_data(
+            accessors,
+            buffer_views,
+            buffers,
+            bin_chunk,
+            normal_idx as usize,
+            3,
+        )?
+    } else {
+        vec![]
+    };
+
+    // Extract TEXCOORD_0 (optional).
+    let uvs = if let Some(tex_idx) = attributes["TEXCOORD_0"].as_u64() {
+        extract_accessor_data(
+            accessors,
+            buffer_views,
+            buffers,
+            bin_chunk,
+            tex_idx as usize,
+            2, // VEC2
+        )?
+    } else {
+        vec![]
+    };
+
+    // Extract indices (optional; if missing, assume sequential triangles).
+    let triangles = if let Some(indices_idx) = primitive["indices"].as_u64() {
+        let indices = extract_accessor_data(
+            accessors,
+            buffer_views,
+            buffers,
+            bin_chunk,
+            indices_idx as usize,
+            1, // SCALAR
+        )?;
+        let mut triangles = Vec::new();
+        for chunk in indices.chunks(3) {
+            if chunk.len() == 3 {
+                triangles.push([chunk[0] as u32, chunk[1] as u32, chunk[2] as u32]);
+            }
+        }
+        triangles
+    } else {
+        // No indices: assume sequential triangles.
+        let mut triangles = Vec::new();
+        let mut i = 0;
+        while i + 2 < positions.len() {
+            triangles.push([i as u32, (i + 1) as u32, (i + 2) as u32]);
+            i += 3;
+        }
+        triangles
+    };
+
+    // Convert positions/normals/uvs from f64 to the expected types.
+    let vertices: Vec<[f64; 3]> = positions.chunks(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let normals_final: Vec<[f32; 3]> = normals
+        .chunks(3)
+        .map(|c| [c[0] as f32, c[1] as f32, c[2] as f32])
+        .collect();
+    let uvs_final: Vec<[f32; 2]> = uvs.chunks(2).map(|c| [c[0] as f32, c[1] as f32]).collect();
+
+    Ok(ImportedMesh {
+        vertices,
+        normals: normals_final,
+        uvs: uvs_final,
+        triangles,
+        format: MeshFormat::Glb,
+    })
+}
+
+/// Extract data from a glTF accessor.
+///
+/// Returns a flat array of f64 values. The `components_per_element` parameter
+/// specifies how many values per vertex (1 for SCALAR, 2 for VEC2, 3 for VEC3).
+fn extract_accessor_data(
+    accessors: &[serde_json::Value],
+    buffer_views: &[serde_json::Value],
+    buffers: &[serde_json::Value],
+    bin_chunk: Option<&[u8]>,
+    accessor_idx: usize,
+    components_per_element: usize,
+) -> Result<Vec<f64>, ArtifactIoError> {
+    let accessor = accessors
+        .get(accessor_idx)
+        .ok_or(ArtifactIoError::IndexOutOfRange(accessor_idx))?;
+    let buffer_view_idx = accessor["bufferView"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("accessor missing bufferView".to_string()))?;
+    let component_type = accessor["componentType"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("accessor missing componentType".to_string()))?;
+    let count = accessor["count"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("accessor missing count".to_string()))?
+        as usize;
+    let byte_offset = accessor["byteOffset"].as_u64().unwrap_or(0) as usize;
+
+    let buffer_view = buffer_views
+        .get(buffer_view_idx as usize)
+        .ok_or(ArtifactIoError::IndexOutOfRange(buffer_view_idx as usize))?;
+    let buffer_idx = buffer_view["buffer"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("bufferView missing buffer".to_string()))?;
+    let view_byte_offset = buffer_view["byteOffset"].as_u64().unwrap_or(0) as usize;
+
+    let buffer = buffers
+        .get(buffer_idx as usize)
+        .ok_or(ArtifactIoError::IndexOutOfRange(buffer_idx as usize))?;
+    let _buffer_byte_length = buffer["byteLength"]
+        .as_u64()
+        .ok_or_else(|| ArtifactIoError::Malformed("buffer missing byteLength".to_string()))?;
+
+    // For GLB, buffer data is in the BIN chunk.
+    let bin_data = bin_chunk.ok_or_else(|| {
+        ArtifactIoError::Malformed("GLB missing BIN chunk for buffer data".to_string())
+    })?;
+
+    let mut result = Vec::with_capacity(count * components_per_element);
+    let element_size = match component_type {
+        5120 => 1, // BYTE
+        5121 => 1, // UNSIGNED_BYTE
+        5122 => 2, // SHORT
+        5123 => 2, // UNSIGNED_SHORT
+        5125 => 4, // UNSIGNED_INT
+        5126 => 4, // FLOAT
+        _ => {
+            return Err(ArtifactIoError::Malformed(format!(
+                "unsupported componentType {component_type}"
+            )));
+        }
+    };
+
+    for i in 0..count {
+        let base_offset =
+            view_byte_offset + byte_offset + i * element_size * components_per_element;
+        if base_offset + element_size * components_per_element > bin_data.len() {
+            return Err(ArtifactIoError::UnexpectedEof);
+        }
+
+        for j in 0..components_per_element {
+            let offset = base_offset + j * element_size;
+            let value = match component_type {
+                5120 => {
+                    let bytes = bin_data[offset..offset + 1].try_into().unwrap();
+                    i8::from_le_bytes(bytes) as f64
+                }
+                5121 => {
+                    let bytes = bin_data[offset..offset + 1].try_into().unwrap();
+                    u8::from_le_bytes(bytes) as f64
+                }
+                5122 => {
+                    let bytes = bin_data[offset..offset + 2].try_into().unwrap();
+                    i16::from_le_bytes(bytes) as f64
+                }
+                5123 => {
+                    let bytes = bin_data[offset..offset + 2].try_into().unwrap();
+                    u16::from_le_bytes(bytes) as f64
+                }
+                5125 => {
+                    let bytes = bin_data[offset..offset + 4].try_into().unwrap();
+                    u32::from_le_bytes(bytes) as f64
+                }
+                5126 => {
+                    let bytes = bin_data[offset..offset + 4].try_into().unwrap();
+                    f32::from_le_bytes(bytes) as f64
+                }
+                _ => unreachable!(),
+            };
+            result.push(value);
+        }
+    }
+
+    Ok(result)
+}
+
 /// Detect the mesh interchange format of `data`.
 ///
-/// Rules: ASCII STL when the file starts with `solid` and contains a `facet`
-/// line; binary STL when the length matches the 84 + 50*n layout; otherwise
-/// OBJ when any line starts with a `v ` or `f ` directive. Returns `None`
-/// when no rule matches.
+/// Rules: GLB when the file starts with the glTF binary magic; ASCII STL when
+/// the file starts with `solid` and contains a `facet` line; binary STL when
+/// the length matches the 84 + 50*n layout; otherwise OBJ when any line
+/// starts with a `v ` or `f ` directive. Returns `None` when no rule matches.
 pub fn detect_mesh_format(data: &[u8]) -> Option<MeshFormat> {
+    // GLB magic: 0x46546C67 ("glTF" in little-endian).
+    if data.len() >= 4 {
+        let magic = u32::from_le_bytes(data[0..4].try_into().unwrap());
+        if magic == 0x46546C67 {
+            return Some(MeshFormat::Glb);
+        }
+    }
     let is_ascii_stl = data.starts_with(b"solid")
         && data
             .split(|b| *b == b'\n')
@@ -992,5 +1276,104 @@ mod tests {
         assert_eq!(dense.positions.len(), 2);
         assert_eq!(dense.colors, vec![[0.8, 0.8, 0.8]; 2]);
         assert_eq!(dense.coordinate_frame, "camera");
+    }
+
+    /// Build a minimal GLB with one triangle: POSITION (float32 VEC3) and
+    /// indices (uint16 SCALAR).
+    fn build_test_glb() -> Vec<u8> {
+        // Binary buffer: 9 float32 positions + 3 uint16 indices (padded to 4).
+        let mut bin = Vec::new();
+        for p in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for c in p {
+                bin.extend_from_slice(&c.to_le_bytes());
+            }
+        }
+        for i in [0u16, 1, 2] {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+        bin.extend_from_slice(&[0u8; 2]); // Pad to 4-byte alignment.
+
+        let json = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scenes": [{"nodes": [0]}],
+            "scene": 0,
+            "nodes": [{"mesh": 0}],
+            "meshes": [{
+                "primitives": [{
+                    "attributes": {"POSITION": 0},
+                    "indices": 1
+                }]
+            }],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+            ],
+            "buffers": [{"byteLength": bin.len()}]
+        });
+        let json_bytes = serde_json::to_vec(&json).unwrap();
+        // Pad JSON chunk to 4-byte alignment with spaces.
+        let mut json_padded = json_bytes;
+        while !json_padded.len().is_multiple_of(4) {
+            json_padded.push(b' ');
+        }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+
+        let mut glb = Vec::new();
+        // Header: magic, version 2, total length.
+        let total_length = 12 + 8 + json_padded.len() + 8 + bin.len();
+        glb.extend_from_slice(&0x46546C67u32.to_le_bytes());
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&(total_length as u32).to_le_bytes());
+        // JSON chunk.
+        glb.extend_from_slice(&(json_padded.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+        glb.extend_from_slice(&json_padded);
+        // BIN chunk.
+        glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+        glb.extend_from_slice(&bin);
+        glb
+    }
+
+    #[test]
+    fn glb_parses_triangle_with_indices() {
+        let glb = build_test_glb();
+        let mesh = parse_mesh(&glb, MeshFormat::Glb).unwrap();
+        assert_eq!(mesh.format, MeshFormat::Glb);
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+        assert!((mesh.vertices[1][0] - 1.0).abs() < 1e-6);
+        assert!((mesh.vertices[2][1] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glb_detects_magic() {
+        let glb = build_test_glb();
+        assert_eq!(detect_mesh_format(&glb), Some(MeshFormat::Glb));
+    }
+
+    #[test]
+    fn glb_rejects_bad_magic() {
+        let mut glb = build_test_glb();
+        glb[0] = 0;
+        assert!(matches!(
+            parse_mesh(&glb, MeshFormat::Glb),
+            Err(ArtifactIoError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn glb_rejects_truncated_file() {
+        let glb = build_test_glb();
+        assert!(matches!(
+            parse_mesh(&glb[..20], MeshFormat::Glb),
+            Err(ArtifactIoError::Malformed(_)) | Err(ArtifactIoError::UnexpectedEof)
+        ));
     }
 }
