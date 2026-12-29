@@ -24,7 +24,9 @@ pub use project::{
     ArchiveFile, ProjectArchive, ProjectArchiveError, build_project_archive, content_hash,
     manifest_from_json, manifest_to_json, read_project_archive,
 };
-pub use relief::{BinaryMask, ReliefError, TriangleMesh, extrude_binary_mask};
+pub use relief::{
+    BinaryMask, ReliefError, TriangleMesh, extrude_binary_mask, validate_relief_inputs,
+};
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;

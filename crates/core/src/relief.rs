@@ -91,12 +91,11 @@ impl MeshBuilder {
     }
 }
 
-/// Extrude a row-major binary silhouette into a closed, flat-shaded surface.
+/// Validate relief extrusion inputs without generating geometry.
 ///
-/// The pixel grid defines the object's footprint. Only the silhouette boundary receives
-/// side walls, so adjacent foreground pixels do not create internal faces. The returned
-/// mesh is centered around the XY origin and spans `depth` units along Z.
-pub fn extrude_binary_mask(mask: &BinaryMask, depth: f32) -> Result<TriangleMesh, ReliefError> {
+/// Callers that must reject invalid requests before scheduling work (for example a
+/// job queue) can use this instead of running [`extrude_binary_mask`].
+pub fn validate_relief_inputs(mask: &BinaryMask, depth: f32) -> Result<(), ReliefError> {
     if mask.width == 0 || mask.height == 0 {
         return Err(ReliefError::EmptyDimensions);
     }
@@ -114,10 +113,21 @@ pub fn extrude_binary_mask(mask: &BinaryMask, depth: f32) -> Result<TriangleMesh
         return Err(ReliefError::PixelCountMismatch);
     }
 
-    let foreground_count = mask.pixels.iter().filter(|pixel| **pixel).count();
-    if foreground_count == 0 {
+    if !mask.pixels.iter().any(|pixel| *pixel) {
         return Err(ReliefError::EmptyMask);
     }
+    Ok(())
+}
+
+/// Extrude a row-major binary silhouette into a closed, flat-shaded surface.
+///
+/// The pixel grid defines the object's footprint. Only the silhouette boundary receives
+/// side walls, so adjacent foreground pixels do not create internal faces. The returned
+/// mesh is centered around the XY origin and spans `depth` units along Z.
+pub fn extrude_binary_mask(mask: &BinaryMask, depth: f32) -> Result<TriangleMesh, ReliefError> {
+    validate_relief_inputs(mask, depth)?;
+
+    let foreground_count = mask.pixels.iter().filter(|pixel| **pixel).count();
 
     let width = mask.width;
     let height = mask.height;
@@ -274,5 +284,34 @@ mod tests {
             .to_obj();
         assert!(obj.contains("v "));
         assert!(obj.lines().any(|line| line.starts_with("f ")));
+    }
+
+    #[test]
+    fn validate_relief_inputs_matches_extrude_rejections() {
+        let valid = BinaryMask {
+            width: 1,
+            height: 1,
+            pixels: vec![true],
+        };
+        assert_eq!(validate_relief_inputs(&valid, 1.0), Ok(()));
+
+        let empty = BinaryMask {
+            width: 1,
+            height: 1,
+            pixels: vec![false],
+        };
+        assert_eq!(
+            validate_relief_inputs(&empty, 1.0),
+            Err(ReliefError::EmptyMask)
+        );
+        assert_eq!(
+            extrude_binary_mask(&empty, 1.0),
+            Err(ReliefError::EmptyMask)
+        );
+
+        assert_eq!(
+            validate_relief_inputs(&valid, 0.0),
+            Err(ReliefError::InvalidDepth)
+        );
     }
 }

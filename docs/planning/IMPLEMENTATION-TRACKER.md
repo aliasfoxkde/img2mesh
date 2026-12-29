@@ -45,17 +45,17 @@ Last updated: 2026-12-29
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
 | Geospatial contracts | Implemented | CRS, vertical datum, GCP, flight path, georeferencing transform and accuracy types with validation |
 | CLI reconstruction commands | Implemented | capture-qa, sfm, dense-reconstruction, mesh-generation, validate-splat, validate-crs commands wired to real core pipelines (image loading, feature extraction/matching, depth estimation, mesh generation, splat PLY parsing, CRS validation) |
-| API job queue and workers | Planned | Durable jobs, progress, cancellation and artifact retrieval |
+| API job queue and workers | Implemented (loopback starter) | `crates/server/src/jobs.rs`: durable JSON job store with atomic writes, submit/status/list/cancel/artifact endpoints, single in-process worker (50 ms poll), restart recovery (running → failed), stage-boundary cancellation; 9 unit tests plus live HTTP e2e. Dedicated worker processes, retention rules and mid-execution checkpoints planned |
 | Wiki publication | Pending | Source pages under `docs/wiki/`; external Wiki pages still require synchronization |
-| CI | Added, pending run | Rust fmt/tests/clippy/native + WASM compile workflow |
-| GitHub Pages | Workflow added or planned | Repository Pages setting must be switched to GitHub Actions; deployment not yet claimed |
+| CI | Validated | Rust fmt/tests/clippy/native + WASM compile workflow passed on `main` (run 52598856615, 2026-12-29); Documentation CI and GitHub Pages deployment also passed |
+| GitHub Pages | Deployed | Pages deployment workflow passed on `main` (run 52598856499, 2026-12-29) |
 | Benchmark fixtures | Documented | Fixture categories for reconstruction, single-image-to-3D, Gaussian splat and geospatial validation |
 | License audit | Documented | Dependency license tracking, model package verification, compliance checklist |
 | Release packaging | Documented | Build process, packaging steps, release checklist, distribution guidelines |
 
 ## Next milestone
 
-Phase 1 browser slice is complete: projects persist and reopen with original capture bytes, image decode and metadata retention work, and the viewer renders GLB mesh, PLY point cloud and Gaussian-splat fixtures through byte-based loaders with a dedicated splat renderer. Next: run the full CI gate on the pushed branch, then begin the model-packaging architecture phase (model package manifest, checksum verification, license metadata, component-aware registry).
+Phase 1 browser slice is complete: projects persist and reopen with original capture bytes, image decode and metadata retention work, and the viewer renders GLB mesh, PLY point cloud and Gaussian-splat fixtures through byte-based loaders with a dedicated splat renderer. The model-packaging architecture phase is complete: model package manifest with checksum verification and license metadata, component-aware model registry with memory budgets, backend-neutral execution location, and a reproducible core benchmark harness. The API job queue slice is complete: durable jobs with progress, stage-boundary cancellation, restart recovery and artifact retrieval over HTTP, verified by unit tests and a live end-to-end run. Full CI (Rust/WASM, Documentation, GitHub Pages) passed on `main`. Next: MCP job tools and dedicated worker dispatch, then image-to-3D inference evaluation.
 
 
 ### Latest validation

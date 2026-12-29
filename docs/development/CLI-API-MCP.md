@@ -1,6 +1,6 @@
 # CLI, HTTP API and MCP
 
-These interfaces currently expose starter project/capability operations. Reconstruction commands, durable jobs and artifact endpoints are planned.
+These interfaces currently expose starter project/capability operations plus a durable job queue. Reconstruction commands and MCP job tools are planned.
 
 ## CLI
 
@@ -37,10 +37,28 @@ Current endpoints:
 | GET | `/health` | Health response |
 | GET | `/api/v1/capabilities` | Runtime capabilities |
 | GET | `/` | Service identity/status |
+| POST | `/api/v1/relief` | Synchronous deterministic relief extrusion |
+| POST | `/api/v1/splats/validate` | Gaussian splat PLY validation |
+| POST | `/api/v1/crs/validate` | CRS validation |
+| POST | `/api/v1/jobs` | Submit a durable job (`kind` + `params`) |
+| GET | `/api/v1/jobs` | List jobs ordered by creation time |
+| GET | `/api/v1/jobs/{id}` | Job status, progress and artifact reference |
+| POST | `/api/v1/jobs/{id}/cancel` | Request cancellation (queued or running only) |
+| GET | `/api/v1/jobs/{id}/artifact` | Download the completed job artifact |
 
-The starter server binds to `127.0.0.1:8787` only. It is not intended for public exposure.
+Job submission example:
 
-Future API: versioned project and artifact endpoints, job submit/status/events/cancel/resume, resource limits, authentication, idempotency, retention and durable worker dispatch. Heavy compute must not rely on a single long-running HTTP request.
+```bash
+curl -X POST http://127.0.0.1:8787/api/v1/jobs \
+  -H 'content-type: application/json' \
+  -d '{"kind":"relief","params":{"mask":{"width":2,"height":2,"pixels":[true,false,false,true]},"depth":0.3}}'
+```
+
+The response is `202 Accepted` with the queued job record. Job state is one of `queued`, `running`, `completed`, `failed` or `cancelled`; `progress` is a 0.0–1.0 value. Jobs persist as JSON under the jobs directory (`IMG2MESH_JOBS_DIR`, default `jobs`) and survive server restarts; a job that was running at shutdown is marked failed on recovery because mid-execution checkpoints are not implemented. Cancellation is honored at stage boundaries: a queued job is cancelled before starting, while a running single-stage job completes once started. The server runs a single in-process worker polling every 50 ms.
+
+The starter server binds to `127.0.0.1:8787` only (`IMG2MESH_API_PORT` overrides the port for environments where the default is occupied). It is not intended for public exposure.
+
+Future API: versioned project and artifact endpoints, job events/resume, resource limits, authentication, idempotency, retention and dedicated worker processes. Heavy compute must not rely on a single long-running HTTP request.
 
 ## MCP
 

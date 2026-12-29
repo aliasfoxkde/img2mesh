@@ -117,7 +117,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** CLI expanded with `capture-qa`, `sfm`, `dense-reconstruction`, `mesh-generation`, `validate-splat` and `validate-crs` commands. Commands provide placeholder implementations with clear notes about required full implementation.
 
-**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Durable Axum API job queue, worker scheduler, progress/cancel and retention. MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
+**Completed:** Durable Axum API job queue (`crates/server/src/jobs.rs`): JSON job store with atomic writes under `IMG2MESH_JOBS_DIR`, submit/status/list/cancel/artifact HTTP endpoints, single in-process worker with 50 ms polling, restart recovery (interrupted running jobs marked failed) and stage-boundary cancellation. Verified by 9 unit tests and a live end-to-end HTTP run.
+
+**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 
