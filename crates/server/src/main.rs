@@ -14,7 +14,7 @@ use img2mesh_core::{
     BinaryMask, RuntimeCapabilities, extrude_binary_mask,
     gaussian_splat::{parse_ply_splats, validate_splat_cloud},
     geospatial::{CoordinateReferenceSystem, validate_crs},
-    jobs::{JobError, JobQueue, JobRecord, JobState, run_worker},
+    jobs::{JobError, JobQueue, JobRecord, JobState, RetentionPolicy, run_worker},
 };
 use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, sync::atomic::AtomicBool};
@@ -176,12 +176,52 @@ async fn main() -> anyhow::Result<()> {
         PathBuf::from(std::env::var("IMG2MESH_JOBS_DIR").unwrap_or_else(|_| "jobs".to_string()));
     let queue = JobQueue::open(jobs_dir.clone())
         .with_context(|| format!("could not initialize job queue in {}", jobs_dir.display()))?;
-    let stop = Arc::new(AtomicBool::new(false));
-    tokio::spawn(run_worker(
-        queue.clone(),
-        std::time::Duration::from_millis(50),
-        stop,
-    ));
+
+    // Retention: prune terminal jobs on startup and every 60 seconds afterwards.
+    let retention = RetentionPolicy {
+        max_age_ms: std::env::var("IMG2MESH_JOB_RETENTION_MS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| RetentionPolicy::default().max_age_ms),
+        max_keep: std::env::var("IMG2MESH_JOB_RETENTION_MAX")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or_else(|| RetentionPolicy::default().max_keep),
+    };
+    match queue.prune_terminal(retention) {
+        Ok(0) => {}
+        Ok(deleted) => println!("retention: pruned {deleted} terminal job(s)"),
+        Err(error) => eprintln!("retention: prune failed: {error}"),
+    }
+    let retention_queue = queue.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            match retention_queue.prune_terminal(retention) {
+                Ok(0) => {}
+                Ok(deleted) => println!("retention: pruned {deleted} terminal job(s)"),
+                Err(error) => eprintln!("retention: prune failed: {error}"),
+            }
+        }
+    });
+
+    // A dedicated worker process (`img2mesh worker`) can own the store instead;
+    // set IMG2MESH_API_NO_WORKER=1 to run the API without an in-process worker.
+    let no_worker = std::env::var("IMG2MESH_API_NO_WORKER")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    if no_worker {
+        println!(
+            "in-process worker disabled (IMG2MESH_API_NO_WORKER); expecting a dedicated worker process"
+        );
+    } else {
+        let stop = Arc::new(AtomicBool::new(false));
+        tokio::spawn(run_worker(
+            queue.clone(),
+            std::time::Duration::from_millis(50),
+            stop,
+        ));
+    }
 
     let app = Router::new()
         .route("/health", get(health))

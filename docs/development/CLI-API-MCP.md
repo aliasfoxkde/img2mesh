@@ -24,6 +24,7 @@ img2mesh georeference --input <cloud.ply|cloud.xyz|cloud.json> --transform <tran
 img2mesh fit-transform --gcps <gcps.json> [--type affine|helmert] [--source-crs-name <name>] [--source-epsg <code>] [--target-crs-name <name>] [--target-epsg <code>] --output <transform.json>
 img2mesh validate-model-package <manifest.json> --package-dir <dir> [--strict]
 img2mesh bench [--fixtures examples] [--iterations 100] [--output bench_report.json]
+img2mesh worker [--tick-ms 50]
 ```
 
 Future commands should cover project migration, job status/cancel/resume, cloud/mesh/splat operations, image-to-3D and export. Preserve stable exit codes, structured progress, explicit overwrite behavior, bounded memory and no implicit network use.
@@ -56,13 +57,15 @@ curl -X POST http://127.0.0.1:8787/api/v1/jobs \
   -d '{"kind":"relief","params":{"mask":{"width":2,"height":2,"pixels":[true,false,false,true]},"depth":0.3}}'
 ```
 
-The response is `202 Accepted` with the queued job record. Job state is one of `queued`, `running`, `completed`, `failed` or `cancelled`; `progress` is a 0.0–1.0 value. Jobs persist as JSON under the jobs directory (`IMG2MESH_JOBS_DIR`, default `jobs`) and survive server restarts; a job that was running at shutdown is marked failed on recovery because mid-execution checkpoints are not implemented. Cancellation is honored at stage boundaries: a queued job is cancelled before starting, while a running single-stage job completes once started. The server runs a single in-process worker polling every 50 ms.
+The response is `202 Accepted` with the queued job record. Job state is one of `queued`, `running`, `completed`, `failed` or `cancelled`; `progress` is a 0.0–1.0 value. Jobs persist as JSON under the jobs directory (`IMG2MESH_JOBS_DIR`, default `jobs`) and survive server restarts; a job that was running at shutdown is marked failed on recovery because mid-execution checkpoints are not implemented. Cancellation is honored at stage boundaries: a queued job is cancelled before starting, while a running single-stage job completes once started.
 
 The job store lives in `img2mesh-core` (`jobs` module) and is disk-first: the HTTP API server and the MCP interface run as separate processes but share one store through the same `IMG2MESH_JOBS_DIR`, so a job submitted through MCP is executed by the server's worker and vice versa.
 
+The server runs a single in-process worker polling every 50 ms by default. Set `IMG2MESH_API_NO_WORKER=1` to run the API without an in-process worker and instead drive the store with a dedicated worker process (`img2mesh worker`). Terminal jobs (`completed`, `failed`, `cancelled`) are pruned on startup and every 60 s by a retention policy configured with `IMG2MESH_JOB_RETENTION_MS` (max age, default 7 days) and `IMG2MESH_JOB_RETENTION_MAX` (max terminal jobs kept, default 1000); queued and running jobs are never pruned.
+
 The starter server binds to `127.0.0.1:8787` only (`IMG2MESH_API_PORT` overrides the port for environments where the default is occupied). It is not intended for public exposure.
 
-Future API: versioned project and artifact endpoints, job events/resume, resource limits, authentication, idempotency, retention and dedicated worker processes. Heavy compute must not rely on a single long-running HTTP request.
+Future API: versioned project and artifact endpoints, job events/resume, resource limits, authentication and idempotency. Heavy compute must not rely on a single long-running HTTP request.
 
 ## MCP
 

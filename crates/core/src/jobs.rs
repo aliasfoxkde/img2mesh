@@ -370,6 +370,74 @@ impl JobQueue {
             .map_err(|error| JobError::Store(format!("could not read artifact: {error}")))?;
         Ok((format, contents))
     }
+
+    /// Apply a retention policy to terminal jobs and return how many were removed.
+    ///
+    /// Terminal jobs (`completed`, `failed`, `cancelled`) are pruned when they
+    /// exceed `max_keep` (oldest first) or are older than `max_age_ms`. Their
+    /// artifact files are removed alongside the records. Queued and running
+    /// jobs are never touched.
+    pub fn prune_terminal(&self, policy: RetentionPolicy) -> Result<usize> {
+        let now = now_unix_ms();
+        let mut terminal: Vec<JobRecord> = self
+            .list()?
+            .into_iter()
+            .filter(|record| {
+                matches!(
+                    record.state,
+                    JobState::Completed | JobState::Failed | JobState::Cancelled
+                )
+            })
+            .collect();
+        // Oldest first so the excess/aged candidates are deterministic.
+        terminal.sort_by_key(|record| (record.updated_unix_ms, record.id.clone()));
+
+        let mut selected: Vec<JobRecord> = Vec::new();
+        if terminal.len() > policy.max_keep {
+            let excess = terminal.len() - policy.max_keep;
+            selected.extend(terminal.iter().take(excess).cloned());
+        }
+        let chosen: std::collections::HashSet<String> =
+            selected.iter().map(|record| record.id.clone()).collect();
+        for record in &terminal {
+            if chosen.contains(&record.id) {
+                continue;
+            }
+            if now.saturating_sub(record.updated_unix_ms) > policy.max_age_ms {
+                selected.push(record.clone());
+            }
+        }
+
+        let mut deleted = 0;
+        for record in &selected {
+            if let Some(artifact_path) = &record.artifact_path {
+                let _ = fs::remove_file(self.jobs_dir.join(artifact_path));
+            }
+            if fs::remove_file(record_path(&self.jobs_dir, &record.id)).is_ok() {
+                deleted += 1;
+            }
+        }
+        Ok(deleted)
+    }
+}
+
+/// Retention policy applied to terminal jobs by [`JobQueue::prune_terminal`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetentionPolicy {
+    /// Remove terminal jobs whose last update is older than this many milliseconds.
+    pub max_age_ms: u64,
+    /// Keep at most this many terminal jobs (newest retained); oldest are removed first.
+    pub max_keep: usize,
+}
+
+impl Default for RetentionPolicy {
+    fn default() -> Self {
+        Self {
+            // 7 days, at most 1000 terminal jobs.
+            max_age_ms: 7 * 24 * 60 * 60 * 1000,
+            max_keep: 1000,
+        }
+    }
 }
 
 /// Execute one job according to its kind.
@@ -582,6 +650,90 @@ mod tests {
         assert_eq!(records.len(), 2);
         assert_eq!(records[0].id, first.id);
         assert_eq!(records[1].id, second.id);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn prune_removes_oldest_terminal_jobs_beyond_max_keep() {
+        let dir = temp_jobs_dir("prune-keep");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..3 {
+            let record = queue.submit("relief", relief_params()).unwrap();
+            let claimed = queue.claim_next().unwrap().unwrap();
+            let (format, contents) = execute_job(&claimed).unwrap();
+            queue.complete(&record.id, &format, &contents).unwrap();
+            ids.push(record.id);
+        }
+        // Backdate each job with a distinct timestamp so ordering is deterministic.
+        for (index, id) in ids.iter().enumerate() {
+            let path = record_path(&dir, id);
+            let mut stored: JobRecord =
+                serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            stored.updated_unix_ms = 1000 + index as u64;
+            fs::write(&path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+        }
+        // Keep only the newest 2 terminal jobs.
+        let deleted = queue
+            .prune_terminal(RetentionPolicy {
+                max_age_ms: u64::MAX,
+                max_keep: 2,
+            })
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert!(queue.status(&ids[0]).is_err());
+        assert!(queue.status(&ids[1]).is_ok());
+        assert!(queue.status(&ids[2]).is_ok());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn prune_removes_aged_terminal_jobs_and_their_artifacts() {
+        let dir = temp_jobs_dir("prune-age");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        let claimed = queue.claim_next().unwrap().unwrap();
+        let (format, contents) = execute_job(&claimed).unwrap();
+        let completed = queue.complete(&record.id, &format, &contents).unwrap();
+        let artifact_path = completed.artifact_path.clone().unwrap();
+
+        // Backdate the record so it is older than any sane max_age.
+        let path = record_path(&dir, &record.id);
+        let mut stored: JobRecord =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        stored.updated_unix_ms = 0;
+        fs::write(&path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+
+        let deleted = queue
+            .prune_terminal(RetentionPolicy {
+                max_age_ms: 1000,
+                max_keep: usize::MAX,
+            })
+            .unwrap();
+        assert_eq!(deleted, 1);
+        assert!(queue.status(&record.id).is_err());
+        assert!(!dir.join(&artifact_path).exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn prune_never_touches_queued_or_running_jobs() {
+        let dir = temp_jobs_dir("prune-active");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let queued = queue.submit("relief", relief_params()).unwrap();
+        let running = queue.submit("relief", relief_params()).unwrap();
+        queue.claim_next().unwrap(); // claims the queued job -> running
+
+        // Aggressive policy: everything is "old" and max_keep is zero.
+        let deleted = queue
+            .prune_terminal(RetentionPolicy {
+                max_age_ms: 0,
+                max_keep: 0,
+            })
+            .unwrap();
+        assert_eq!(deleted, 0);
+        assert!(queue.status(&queued.id).is_ok());
+        assert!(queue.status(&running.id).is_ok());
         cleanup(&dir);
     }
 

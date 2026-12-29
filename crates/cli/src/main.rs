@@ -16,6 +16,7 @@ use img2mesh_core::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
         compute_gcp_residuals, fit_transform_parameters, transform_point_cloud, validate_crs,
     },
+    jobs::{JobQueue, execute_job},
     mesh_generation::generate_mesh,
     reconstruction::{
         CaptureQaSettings, DensePointCloud, DenseReconstructionSettings, FeatureExtractionSettings,
@@ -204,6 +205,12 @@ enum Command {
         /// Output JSON report path.
         #[arg(long, default_value = "bench_report.json")]
         output: PathBuf,
+    },
+    /// Run a dedicated job worker against the shared job store until interrupted.
+    Worker {
+        /// Poll interval in milliseconds when the store is idle.
+        #[arg(long, default_value_t = 50)]
+        tick_ms: u64,
     },
 }
 
@@ -718,6 +725,42 @@ fn main() -> Result<()> {
                 report.max
             );
             println!("Fitted transform written to {}", output.display());
+        }
+        Command::Worker { tick_ms } => {
+            let jobs_dir = PathBuf::from(
+                std::env::var("IMG2MESH_JOBS_DIR").unwrap_or_else(|_| "jobs".to_string()),
+            );
+            let queue = JobQueue::open(jobs_dir.clone())
+                .with_context(|| format!("could not open job store {}", jobs_dir.display()))?;
+            eprintln!(
+                "img2mesh worker running (jobs dir: {}); press Ctrl-C to stop",
+                jobs_dir.display()
+            );
+            let tick = std::time::Duration::from_millis(tick_ms.max(1));
+            loop {
+                match queue.claim_next() {
+                    Ok(Some(record)) => {
+                        let id = record.id.clone();
+                        match execute_job(&record) {
+                            Ok((format, contents)) => {
+                                if let Err(error) = queue.complete(&id, &format, &contents) {
+                                    eprintln!("could not complete job {id}: {error}");
+                                }
+                            }
+                            Err(error) => {
+                                if let Err(store_error) = queue.fail(&id, &error.to_string()) {
+                                    eprintln!("could not mark job {id} failed: {store_error}");
+                                }
+                            }
+                        }
+                    }
+                    Ok(None) => std::thread::sleep(tick),
+                    Err(error) => {
+                        eprintln!("worker error: {error}");
+                        std::thread::sleep(tick);
+                    }
+                }
+            }
         }
     }
     Ok(())
