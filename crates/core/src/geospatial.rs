@@ -263,6 +263,162 @@ pub fn validate_gcp(gcp: &GroundControlPoint) -> Result<(), String> {
     Ok(())
 }
 
+/// Apply a georeferencing transform to a 3D point.
+///
+/// Supports identity, affine (3×4 matrix) and Helmert (7-parameter) transforms.
+/// Returns the transformed point or an error if the transform parameters are invalid.
+pub fn apply_transform(
+    transform: &GeoreferencingTransform,
+    point: [f64; 3],
+) -> Result<[f64; 3], String> {
+    match transform.transform_type {
+        TransformType::Identity => Ok(point),
+        TransformType::Affine => apply_affine_transform(&transform.parameters, point),
+        TransformType::Helmert => apply_helmert_transform(&transform.parameters, point),
+        TransformType::Proj => {
+            Err("PROJ pipeline transforms require external CRS library".to_string())
+        }
+    }
+}
+
+/// Apply an affine transform (3×4 matrix) to a point.
+fn apply_affine_transform(params: &serde_json::Value, point: [f64; 3]) -> Result<[f64; 3], String> {
+    let matrix = params
+        .as_array()
+        .ok_or("Affine transform requires a 3×4 matrix array")?;
+    if matrix.len() != 3 {
+        return Err(format!(
+            "Affine matrix must have 3 rows, got {}",
+            matrix.len()
+        ));
+    }
+
+    let mut result = [0.0; 3];
+    for i in 0..3 {
+        let row = matrix[i]
+            .as_array()
+            .ok_or_else(|| format!("Affine matrix row {} is not an array", i))?;
+        if row.len() != 4 {
+            return Err(format!(
+                "Affine matrix row {} must have 4 columns, got {}",
+                i,
+                row.len()
+            ));
+        }
+        result[i] = row[0]
+            .as_f64()
+            .ok_or("Affine matrix contains non-numeric value")?
+            * point[0]
+            + row[1]
+                .as_f64()
+                .ok_or("Affine matrix contains non-numeric value")?
+                * point[1]
+            + row[2]
+                .as_f64()
+                .ok_or("Affine matrix contains non-numeric value")?
+                * point[2]
+            + row[3]
+                .as_f64()
+                .ok_or("Affine matrix contains non-numeric value")?;
+    }
+
+    Ok(result)
+}
+
+/// Apply a Helmert transform (7-parameter: 3 translations, 3 rotations, 1 scale) to a point.
+fn apply_helmert_transform(
+    params: &serde_json::Value,
+    point: [f64; 3],
+) -> Result<[f64; 3], String> {
+    let arr = params
+        .as_array()
+        .ok_or("Helmert transform requires a 7-parameter array")?;
+    if arr.len() != 7 {
+        return Err(format!(
+            "Helmert transform requires 7 parameters, got {}",
+            arr.len()
+        ));
+    }
+
+    let tx = arr[0]
+        .as_f64()
+        .ok_or("Helmert translation X is not numeric")?;
+    let ty = arr[1]
+        .as_f64()
+        .ok_or("Helmert translation Y is not numeric")?;
+    let tz = arr[2]
+        .as_f64()
+        .ok_or("Helmert translation Z is not numeric")?;
+    let rx = arr[3].as_f64().ok_or("Helmert rotation X is not numeric")?;
+    let ry = arr[4].as_f64().ok_or("Helmert rotation Y is not numeric")?;
+    let rz = arr[5].as_f64().ok_or("Helmert rotation Z is not numeric")?;
+    let scale = arr[6].as_f64().ok_or("Helmert scale is not numeric")?;
+
+    // Convert rotations from degrees to radians
+    let rx = rx.to_radians();
+    let ry = ry.to_radians();
+    let rz = rz.to_radians();
+
+    // Build rotation matrix (simplified: small angle approximation for now)
+    // In production, this would use the full rotation matrix
+    let cos_rx = rx.cos();
+    let sin_rx = rx.sin();
+    let cos_ry = ry.cos();
+    let sin_ry = ry.sin();
+    let cos_rz = rz.cos();
+    let sin_rz = rz.sin();
+
+    // Rotation matrix R = Rz * Ry * Rx
+    let r11 = cos_rz * cos_ry;
+    let r12 = cos_rz * sin_ry * sin_rx - sin_rz * cos_rx;
+    let r13 = cos_rz * sin_ry * cos_rx + sin_rz * sin_rx;
+    let r21 = sin_rz * cos_ry;
+    let r22 = sin_rz * sin_ry * sin_rx + cos_rz * cos_rx;
+    let r23 = sin_rz * sin_ry * cos_rx - cos_rz * sin_rx;
+    let r31 = -sin_ry;
+    let r32 = cos_ry * sin_rx;
+    let r33 = cos_ry * cos_rx;
+
+    let x = scale * (r11 * point[0] + r12 * point[1] + r13 * point[2]) + tx;
+    let y = scale * (r21 * point[0] + r22 * point[1] + r23 * point[2]) + ty;
+    let z = scale * (r31 * point[0] + r32 * point[1] + r33 * point[2]) + tz;
+
+    Ok([x, y, z])
+}
+
+/// Compute residual errors between transformed points and ground truth.
+///
+/// Returns the RMS (root mean square) error in meters.
+pub fn compute_residuals(
+    transform: &GeoreferencingTransform,
+    source_points: &[[f64; 3]],
+    target_points: &[[f64; 3]],
+) -> Result<f64, String> {
+    if source_points.len() != target_points.len() {
+        return Err(format!(
+            "Point count mismatch: {} source vs {} target",
+            source_points.len(),
+            target_points.len()
+        ));
+    }
+
+    if source_points.is_empty() {
+        return Err("Cannot compute residuals for empty point set".to_string());
+    }
+
+    let mut sum_squared_error = 0.0;
+    for (src, tgt) in source_points.iter().zip(target_points.iter()) {
+        let transformed = apply_transform(transform, *src)?;
+        let dx = transformed[0] - tgt[0];
+        let dy = transformed[1] - tgt[1];
+        let dz = transformed[2] - tgt[2];
+        sum_squared_error += dx * dx + dy * dy + dz * dz;
+    }
+
+    let rms = (sum_squared_error / source_points.len() as f64).sqrt();
+    Ok(rms)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,5 +476,146 @@ mod tests {
         };
 
         assert!(validate_gcp(&gcp).is_err());
+    }
+
+    #[test]
+    fn test_identity_transform() {
+        let transform = GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type: TransformType::Identity,
+            parameters: serde_json::json!({}),
+            residual_error_m: None,
+        };
+
+        let point = [1.0, 2.0, 3.0];
+        let result = apply_transform(&transform, point).unwrap();
+        assert_eq!(result, point);
+    }
+
+    #[test]
+    fn test_affine_transform() {
+        let transform = GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(32633),
+                name: "WGS 84 / UTM zone 33N".to_string(),
+                crs_type: CrsType::Projected,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type: TransformType::Affine,
+            parameters: serde_json::json!([
+                [1.0, 0.0, 0.0, 100.0],
+                [0.0, 1.0, 0.0, 200.0],
+                [0.0, 0.0, 1.0, 300.0]
+            ]),
+            residual_error_m: None,
+        };
+
+        let point = [10.0, 20.0, 30.0];
+        let result = apply_transform(&transform, point).unwrap();
+        assert_eq!(result, [110.0, 220.0, 330.0]);
+    }
+
+    #[test]
+    fn test_helmert_transform_translation_only() {
+        let transform = GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(32633),
+                name: "WGS 84 / UTM zone 33N".to_string(),
+                crs_type: CrsType::Projected,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type: TransformType::Helmert,
+            parameters: serde_json::json!([100.0, 200.0, 300.0, 0.0, 0.0, 0.0, 1.0]),
+            residual_error_m: None,
+        };
+
+        let point = [10.0, 20.0, 30.0];
+        let result = apply_transform(&transform, point).unwrap();
+        assert_eq!(result, [110.0, 220.0, 330.0]);
+    }
+
+    #[test]
+    fn test_compute_residuals_identity() {
+        let transform = GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type: TransformType::Identity,
+            parameters: serde_json::json!({}),
+            residual_error_m: None,
+        };
+
+        let source = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+        let target = [[1.0, 2.0, 3.0], [4.0, 5.0, 6.0]];
+        let rms = compute_residuals(&transform, &source, &target).unwrap();
+        assert_eq!(rms, 0.0);
+    }
+
+    #[test]
+    fn test_compute_residuals_with_error() {
+        let transform = GeoreferencingTransform {
+            source_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs: CoordinateReferenceSystem {
+                epsg_code: Some(4326),
+                name: "WGS 84".to_string(),
+                crs_type: CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            transform_type: TransformType::Identity,
+            parameters: serde_json::json!({}),
+            residual_error_m: None,
+        };
+
+        let source = [[0.0, 0.0, 0.0]];
+        let target = [[3.0, 4.0, 0.0]];
+        let rms = compute_residuals(&transform, &source, &target).unwrap();
+        assert_eq!(rms, 5.0); // sqrt(3^2 + 4^2) = 5
     }
 }

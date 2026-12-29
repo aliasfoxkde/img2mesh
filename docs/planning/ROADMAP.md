@@ -121,6 +121,8 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** MCP job tools (`submit_job`, `job_status`, `list_jobs`, `cancel_job`, `job_artifact`) operate on the shared disk-first job store (`IMG2MESH_JOBS_DIR`), verified cross-process against the API server's worker.
 
+**Completed:** Georeferencing transform application (identity, affine 3×4 matrix, Helmert 7-parameter) and residual error computation implemented in core with 5 unit tests.
+
 **Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP project inspection and export tools with filesystem sandbox and bounded inputs.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
