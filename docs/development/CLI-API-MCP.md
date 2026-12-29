@@ -56,6 +56,8 @@ curl -X POST http://127.0.0.1:8787/api/v1/jobs \
 
 The response is `202 Accepted` with the queued job record. Job state is one of `queued`, `running`, `completed`, `failed` or `cancelled`; `progress` is a 0.0–1.0 value. Jobs persist as JSON under the jobs directory (`IMG2MESH_JOBS_DIR`, default `jobs`) and survive server restarts; a job that was running at shutdown is marked failed on recovery because mid-execution checkpoints are not implemented. Cancellation is honored at stage boundaries: a queued job is cancelled before starting, while a running single-stage job completes once started. The server runs a single in-process worker polling every 50 ms.
 
+The job store lives in `img2mesh-core` (`jobs` module) and is disk-first: the HTTP API server and the MCP interface run as separate processes but share one store through the same `IMG2MESH_JOBS_DIR`, so a job submitted through MCP is executed by the server's worker and vice versa.
+
 The starter server binds to `127.0.0.1:8787` only (`IMG2MESH_API_PORT` overrides the port for environments where the default is occupied). It is not intended for public exposure.
 
 Future API: versioned project and artifact endpoints, job events/resume, resource limits, authentication, idempotency, retention and dedicated worker processes. Heavy compute must not rely on a single long-running HTTP request.
@@ -67,8 +69,17 @@ Package and binary: `img2mesh-mcp`; transport: stdio using the official Rust `rm
 Current tools:
 - `capabilities`: implemented and planned runtime capability list.
 - `validate_project_manifest`: validates a JSON project manifest supplied by the MCP caller.
+- `validate_crs`: validates a CRS definition (name, optional EPSG code, type).
+- `extrude_mask`: extrudes a user-confirmed binary silhouette into a deterministic 2.5D OBJ mesh.
+- `submit_job`: submits a durable job (`kind` + `params`) to the shared job store.
+- `job_status`: returns a job's state, progress and artifact reference as JSON.
+- `list_jobs`: lists all jobs in the shared store ordered by creation time.
+- `cancel_job`: requests cancellation of a queued or running job.
+- `job_artifact`: returns the artifact contents of a completed job.
 
-Future tools may expose project inspection, capture QA, safe job submission/status, artifact summaries and export. Require an explicit allowed project root, canonical path checks, bounded input sizes, resource budgets and user consent for remote data transfer. Do not expose arbitrary shell execution or unrestricted filesystem access.
+The MCP interface reads the same `IMG2MESH_JOBS_DIR` as the HTTP API server, so job tools operate on the shared store. Job execution still requires a running worker (the API server spawns one).
+
+Future tools may expose project inspection, capture QA and export. Require an explicit allowed project root, canonical path checks, bounded input sizes, resource budgets and user consent for remote data transfer. Do not expose arbitrary shell execution or unrestricted filesystem access.
 
 ## Configuration and secrets
 

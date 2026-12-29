@@ -1,0 +1,618 @@
+//! Durable job queue for long-running operations.
+//!
+//! Disk-first: every job is a JSON record under `<jobs_dir>/jobs` and
+//! completed artifacts live under `<jobs_dir>/artifacts`. The HTTP API server
+//! and the MCP interface run as separate processes but share one job store
+//! through this directory, so no IPC is required.
+//!
+//! Lifecycle: `queued` -> `running` -> `completed`/`failed`, or `cancelled`
+//! before execution starts. Cancellation is honored at stage boundaries: a
+//! queued job is cancelled before starting, while a running single-stage job
+//! completes once started.
+//!
+//! This is a starter: one worker process executes jobs. Retention rules and
+//! mid-execution checkpoints are not implemented; a job that was running when
+//! its worker stopped is marked failed on recovery.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use serde::{Deserialize, Serialize};
+
+use crate::relief::{BinaryMask, extrude_binary_mask, validate_relief_inputs};
+
+/// Job lifecycle state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JobState {
+    /// Accepted and waiting for a worker.
+    Queued,
+    /// A worker is executing the job.
+    Running,
+    /// Finished successfully; an artifact is available.
+    Completed,
+    /// Finished with an error.
+    Failed,
+    /// Cancelled before execution started.
+    Cancelled,
+}
+
+/// Persisted job record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRecord {
+    /// Unique job ID.
+    pub id: String,
+    /// Job kind (for example `relief`).
+    pub kind: String,
+    /// Kind-specific validated parameters.
+    pub params: serde_json::Value,
+    /// Current lifecycle state.
+    pub state: JobState,
+    /// Progress in 0.0..=1.0.
+    pub progress: f32,
+    /// Creation time (Unix milliseconds).
+    pub created_unix_ms: u64,
+    /// Last update time (Unix milliseconds).
+    pub updated_unix_ms: u64,
+    /// Cancellation was requested by the client.
+    pub cancel_requested: bool,
+    /// Error message when the job failed.
+    pub error: Option<String>,
+    /// Artifact path relative to the jobs directory, when completed.
+    pub artifact_path: Option<String>,
+    /// Artifact format (for example `obj`), when completed.
+    pub artifact_format: Option<String>,
+}
+
+/// Job queue errors.
+#[derive(Debug, thiserror::Error)]
+pub enum JobError {
+    /// No job with the given ID exists.
+    #[error("unknown job: {0}")]
+    UnknownJob(String),
+    /// The request payload was rejected.
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    /// Cancellation is only possible while queued or running.
+    #[error("cannot cancel job in state {0:?}")]
+    CancelNotPossible(JobState),
+    /// Storage or serialization failure.
+    #[error("job store failure: {0}")]
+    Store(String),
+}
+
+type Result<T, E = JobError> = std::result::Result<T, E>;
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
+}
+
+fn jobs_subdir(jobs_dir: &Path) -> PathBuf {
+    jobs_dir.join("jobs")
+}
+
+fn record_path(jobs_dir: &Path, id: &str) -> PathBuf {
+    jobs_subdir(jobs_dir).join(format!("{id}.json"))
+}
+
+/// Write `contents` to `path` atomically via a temporary file and rename.
+fn write_atomic(path: &Path, contents: &[u8]) -> Result<()> {
+    let temporary = path.with_extension("tmp");
+    fs::write(&temporary, contents).map_err(|error| {
+        JobError::Store(format!("could not write {}: {error}", temporary.display()))
+    })?;
+    fs::rename(&temporary, path).map_err(|error| {
+        JobError::Store(format!(
+            "could not move {} into place: {error}",
+            temporary.display()
+        ))
+    })
+}
+
+fn persist_record(jobs_dir: &Path, record: &JobRecord) -> Result<()> {
+    let serialized = serde_json::to_vec_pretty(record)
+        .map_err(|error| JobError::Store(format!("could not serialize job: {error}")))?;
+    write_atomic(&record_path(jobs_dir, &record.id), &serialized)
+}
+
+fn read_record(jobs_dir: &Path, id: &str) -> Result<JobRecord> {
+    let path = record_path(jobs_dir, id);
+    let contents = fs::read_to_string(&path).map_err(|_| JobError::UnknownJob(id.to_string()))?;
+    serde_json::from_str(&contents)
+        .map_err(|error| JobError::Store(format!("invalid job record {id}: {error}")))
+}
+
+/// In-process job queue backed by a JSON directory store.
+#[derive(Debug, Clone)]
+pub struct JobQueue {
+    jobs_dir: PathBuf,
+}
+
+impl JobQueue {
+    /// Open (or create) the job store under `jobs_dir`.
+    ///
+    /// Jobs that were running when a previous worker stopped are marked
+    /// failed; queued jobs remain queued for the next worker.
+    pub fn open(jobs_dir: PathBuf) -> Result<Self> {
+        fs::create_dir_all(jobs_subdir(&jobs_dir))
+            .map_err(|error| JobError::Store(format!("could not create jobs dir: {error}")))?;
+        fs::create_dir_all(jobs_dir.join("artifacts"))
+            .map_err(|error| JobError::Store(format!("could not create artifacts dir: {error}")))?;
+        let queue = Self { jobs_dir };
+        queue.recover_interrupted()?;
+        Ok(queue)
+    }
+
+    /// The jobs directory backing this queue.
+    pub fn jobs_dir(&self) -> &Path {
+        &self.jobs_dir
+    }
+
+    /// Mark jobs left in `running` by a previous worker as failed.
+    fn recover_interrupted(&self) -> Result<()> {
+        let directory = jobs_subdir(&self.jobs_dir);
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| JobError::Store(format!("could not read jobs dir: {error}")))?;
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let contents = fs::read_to_string(&path).map_err(|error| {
+                JobError::Store(format!("could not read {}: {error}", path.display()))
+            })?;
+            let mut record: JobRecord = serde_json::from_str(&contents).map_err(|error| {
+                JobError::Store(format!("invalid job record {}: {error}", path.display()))
+            })?;
+            if record.state == JobState::Running {
+                record.state = JobState::Failed;
+                record.error = Some("interrupted by worker restart".to_string());
+                record.updated_unix_ms = now_unix_ms();
+                persist_record(&self.jobs_dir, &record)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate and queue a job; returns the created record.
+    pub fn submit(&self, kind: &str, params: serde_json::Value) -> Result<JobRecord> {
+        match kind {
+            "relief" => {
+                let mask: BinaryMask = serde_json::from_value(
+                    params
+                        .get("mask")
+                        .cloned()
+                        .ok_or_else(|| JobError::InvalidRequest("missing mask".to_string()))?,
+                )
+                .map_err(|error| JobError::InvalidRequest(format!("invalid mask: {error}")))?;
+                let depth: f32 = serde_json::from_value(
+                    params
+                        .get("depth")
+                        .cloned()
+                        .ok_or_else(|| JobError::InvalidRequest("missing depth".to_string()))?,
+                )
+                .map_err(|error| JobError::InvalidRequest(format!("invalid depth: {error}")))?;
+                validate_relief_inputs(&mask, depth).map_err(|error| {
+                    JobError::InvalidRequest(format!("invalid relief inputs: {error}"))
+                })?;
+            }
+            other => {
+                return Err(JobError::InvalidRequest(format!(
+                    "unknown job kind: {other}"
+                )));
+            }
+        }
+
+        let timestamp = now_unix_ms();
+        let mut id = format!(
+            "job-{timestamp}-{}",
+            ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        // Avoid collisions when two processes submit within the same millisecond.
+        while record_path(&self.jobs_dir, &id).exists() {
+            id = format!(
+                "job-{timestamp}-{}",
+                ID_COUNTER.fetch_add(1, Ordering::Relaxed)
+            );
+        }
+        let record = JobRecord {
+            id,
+            kind: kind.to_string(),
+            params,
+            state: JobState::Queued,
+            progress: 0.0,
+            created_unix_ms: timestamp,
+            updated_unix_ms: timestamp,
+            cancel_requested: false,
+            error: None,
+            artifact_path: None,
+            artifact_format: None,
+        };
+        persist_record(&self.jobs_dir, &record)?;
+        Ok(record)
+    }
+
+    /// Look up a job record.
+    pub fn status(&self, id: &str) -> Result<JobRecord> {
+        read_record(&self.jobs_dir, id)
+    }
+
+    /// List all job records ordered by creation time.
+    pub fn list(&self) -> Result<Vec<JobRecord>> {
+        let directory = jobs_subdir(&self.jobs_dir);
+        let entries = fs::read_dir(&directory)
+            .map_err(|error| JobError::Store(format!("could not read jobs dir: {error}")))?;
+        let mut records = Vec::new();
+        for entry in entries.filter_map(|entry| entry.ok()) {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                continue;
+            }
+            let contents = fs::read_to_string(&path).map_err(|error| {
+                JobError::Store(format!("could not read {}: {error}", path.display()))
+            })?;
+            records.push(
+                serde_json::from_str::<JobRecord>(&contents).map_err(|error| {
+                    JobError::Store(format!("invalid job record {}: {error}", path.display()))
+                })?,
+            );
+        }
+        records.sort_by_key(|record| (record.created_unix_ms, record.id.clone()));
+        Ok(records)
+    }
+
+    /// Request cancellation. Only queued or running jobs can be cancelled.
+    pub fn request_cancel(&self, id: &str) -> Result<JobRecord> {
+        let mut record = read_record(&self.jobs_dir, id)?;
+        match record.state {
+            JobState::Queued | JobState::Running => {
+                record.cancel_requested = true;
+                record.updated_unix_ms = now_unix_ms();
+                persist_record(&self.jobs_dir, &record)?;
+                Ok(record)
+            }
+            state => Err(JobError::CancelNotPossible(state)),
+        }
+    }
+
+    /// Claim the oldest queued job for execution, or `None` when idle.
+    ///
+    /// A job whose cancellation was already requested is marked cancelled and
+    /// skipped. The claim is a state transition on disk, so multiple workers
+    /// can share the store.
+    pub fn claim_next(&self) -> Result<Option<JobRecord>> {
+        for record in self.list()? {
+            if record.state != JobState::Queued {
+                continue;
+            }
+            if record.cancel_requested {
+                self.finish(&record.id, JobState::Cancelled, None, None)?;
+                continue;
+            }
+            let mut claimed = record.clone();
+            claimed.state = JobState::Running;
+            claimed.progress = 0.5;
+            claimed.updated_unix_ms = now_unix_ms();
+            persist_record(&self.jobs_dir, &claimed)?;
+            return Ok(Some(claimed));
+        }
+        Ok(None)
+    }
+
+    /// Update a claimed job's progress.
+    pub fn update_progress(&self, id: &str, progress: f32) -> Result<()> {
+        let mut record = read_record(&self.jobs_dir, id)?;
+        record.progress = progress.clamp(0.0, 1.0);
+        record.updated_unix_ms = now_unix_ms();
+        persist_record(&self.jobs_dir, &record)
+    }
+
+    /// Mark a job completed and store its artifact.
+    pub fn complete(&self, id: &str, format: &str, contents: &[u8]) -> Result<JobRecord> {
+        let artifact_path = format!("artifacts/{id}.{format}");
+        write_atomic(&self.jobs_dir.join(&artifact_path), contents)?;
+        self.finish(
+            id,
+            JobState::Completed,
+            Some(artifact_path),
+            Some(format.to_string()),
+        )
+    }
+
+    /// Mark a job failed with an error message.
+    pub fn fail(&self, id: &str, error: &str) -> Result<JobRecord> {
+        self.finish(id, JobState::Failed, None, None)
+            .map(|mut record| {
+                record.error = Some(error.to_string());
+                record
+            })
+    }
+
+    fn finish(
+        &self,
+        id: &str,
+        state: JobState,
+        artifact_path: Option<String>,
+        artifact_format: Option<String>,
+    ) -> Result<JobRecord> {
+        let mut record = read_record(&self.jobs_dir, id)?;
+        record.state = state;
+        if state == JobState::Completed {
+            record.progress = 1.0;
+        }
+        record.artifact_path = artifact_path;
+        record.artifact_format = artifact_format;
+        record.updated_unix_ms = now_unix_ms();
+        persist_record(&self.jobs_dir, &record)?;
+        Ok(record)
+    }
+
+    /// Read the artifact contents of a completed job.
+    pub fn read_artifact(&self, id: &str) -> Result<(String, Vec<u8>)> {
+        let record = read_record(&self.jobs_dir, id)?;
+        let artifact_path = record
+            .artifact_path
+            .ok_or_else(|| JobError::InvalidRequest(format!("job {id} has no artifact")))?;
+        let format = record
+            .artifact_format
+            .clone()
+            .unwrap_or_else(|| "bin".to_string());
+        let contents = fs::read(self.jobs_dir.join(&artifact_path))
+            .map_err(|error| JobError::Store(format!("could not read artifact: {error}")))?;
+        Ok((format, contents))
+    }
+}
+
+/// Execute one job according to its kind.
+pub fn execute_job(record: &JobRecord) -> Result<(String, Vec<u8>)> {
+    match record.kind.as_str() {
+        "relief" => {
+            let mask: BinaryMask = serde_json::from_value(
+                record
+                    .params
+                    .get("mask")
+                    .cloned()
+                    .ok_or_else(|| JobError::InvalidRequest("missing mask".to_string()))?,
+            )
+            .map_err(|error| JobError::InvalidRequest(format!("invalid mask: {error}")))?;
+            let depth: f32 = serde_json::from_value(
+                record
+                    .params
+                    .get("depth")
+                    .cloned()
+                    .ok_or_else(|| JobError::InvalidRequest("missing depth".to_string()))?,
+            )
+            .map_err(|error| JobError::InvalidRequest(format!("invalid depth: {error}")))?;
+            let mesh = extrude_binary_mask(&mask, depth)
+                .map_err(|error| JobError::InvalidRequest(error.to_string()))?;
+            Ok(("obj".to_string(), mesh.to_obj().into_bytes()))
+        }
+        other => Err(JobError::InvalidRequest(format!(
+            "unknown job kind: {other}"
+        ))),
+    }
+}
+
+/// Run one worker loop: claim and execute pending jobs until stopped.
+///
+/// `tick` controls the polling interval. Returns when the stop flag is set.
+pub async fn run_worker(
+    queue: JobQueue,
+    tick: std::time::Duration,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    while !stop.load(Ordering::Relaxed) {
+        match queue.claim_next() {
+            Ok(Some(record)) => {
+                let id = record.id.clone();
+                match execute_job(&record) {
+                    Ok((format, contents)) => {
+                        let _ = queue.complete(&id, &format, &contents);
+                    }
+                    Err(error) => {
+                        let _ = queue.fail(&id, &error.to_string());
+                    }
+                }
+            }
+            Ok(None) => tokio::time::sleep(tick).await,
+            Err(_) => tokio::time::sleep(tick).await,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_jobs_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "img2mesh-core-jobs-test-{name}-{}-{}",
+            std::process::id(),
+            now_unix_ms()
+        ));
+        fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn relief_params() -> serde_json::Value {
+        serde_json::json!({
+            "mask": { "width": 1, "height": 1, "pixels": [true] },
+            "depth": 0.5,
+        })
+    }
+
+    fn cleanup(dir: &Path) {
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn submit_creates_queued_job() {
+        let dir = temp_jobs_dir("submit");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        assert_eq!(record.state, JobState::Queued);
+        assert_eq!(record.progress, 0.0);
+        assert!(record_path(&dir, &record.id).exists());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn claim_and_complete_stores_artifact() {
+        let dir = temp_jobs_dir("complete");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        let claimed = queue.claim_next().unwrap().expect("claimed");
+        assert_eq!(claimed.id, record.id);
+        assert_eq!(claimed.state, JobState::Running);
+        let (format, contents) = execute_job(&claimed).unwrap();
+        let completed = queue.complete(&record.id, &format, &contents).unwrap();
+        assert_eq!(completed.state, JobState::Completed);
+        assert_eq!(completed.progress, 1.0);
+        let (format, contents) = queue.read_artifact(&record.id).unwrap();
+        assert_eq!(format, "obj");
+        let obj = String::from_utf8(contents).unwrap();
+        assert!(obj.contains("v "));
+        assert!(obj.lines().any(|line| line.starts_with("f ")));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn cancel_queued_job_marks_cancelled_on_claim() {
+        let dir = temp_jobs_dir("cancel");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        queue.request_cancel(&record.id).unwrap();
+        assert!(queue.claim_next().unwrap().is_none());
+        let cancelled = queue.status(&record.id).unwrap();
+        assert_eq!(cancelled.state, JobState::Cancelled);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn cancel_completed_job_rejected() {
+        let dir = temp_jobs_dir("cancel-done");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        let claimed = queue.claim_next().unwrap().unwrap();
+        let (format, contents) = execute_job(&claimed).unwrap();
+        queue.complete(&record.id, &format, &contents).unwrap();
+        let error = queue.request_cancel(&record.id).unwrap_err();
+        assert!(matches!(
+            error,
+            JobError::CancelNotPossible(JobState::Completed)
+        ));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn invalid_payload_rejected_at_submit() {
+        let dir = temp_jobs_dir("invalid");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let error = queue
+            .submit(
+                "relief",
+                serde_json::json!({
+                    "mask": { "width": 1, "height": 1, "pixels": [false] },
+                    "depth": 0.5,
+                }),
+            )
+            .unwrap_err();
+        assert!(matches!(error, JobError::InvalidRequest(_)));
+        let error = queue.submit("nope", serde_json::json!({})).unwrap_err();
+        assert!(matches!(error, JobError::InvalidRequest(_)));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn jobs_persist_across_reopen() {
+        let dir = temp_jobs_dir("persist");
+        let record = {
+            let queue = JobQueue::open(dir.clone()).unwrap();
+            let record = queue.submit("relief", relief_params()).unwrap();
+            let claimed = queue.claim_next().unwrap().unwrap();
+            let (format, contents) = execute_job(&claimed).unwrap();
+            queue.complete(&record.id, &format, &contents).unwrap();
+            record
+        };
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let reopened = queue.status(&record.id).unwrap();
+        assert_eq!(reopened.state, JobState::Completed);
+        assert!(reopened.artifact_path.is_some());
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn recovery_marks_interrupted_running_job_failed() {
+        let dir = temp_jobs_dir("recover");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        // Simulate a crash mid-execution by writing the running state directly.
+        let path = record_path(&dir, &record.id);
+        let mut stored: JobRecord =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        stored.state = JobState::Running;
+        fs::write(&path, serde_json::to_vec_pretty(&stored).unwrap()).unwrap();
+
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let recovered = queue.status(&record.id).unwrap();
+        assert_eq!(recovered.state, JobState::Failed);
+        assert_eq!(
+            recovered.error.as_deref(),
+            Some("interrupted by worker restart")
+        );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn list_returns_jobs_in_creation_order() {
+        let dir = temp_jobs_dir("list");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let first = queue.submit("relief", relief_params()).unwrap();
+        let second = queue.submit("relief", relief_params()).unwrap();
+        let records = queue.list().unwrap();
+        assert_eq!(records.len(), 2);
+        assert_eq!(records[0].id, first.id);
+        assert_eq!(records[1].id, second.id);
+        cleanup(&dir);
+    }
+
+    #[tokio::test]
+    async fn worker_loop_processes_queued_job() {
+        let dir = temp_jobs_dir("worker");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let worker_stop = stop.clone();
+        let worker_queue = queue.clone();
+        let handle = tokio::spawn(async move {
+            run_worker(
+                worker_queue,
+                std::time::Duration::from_millis(5),
+                worker_stop,
+            )
+            .await;
+        });
+        // Wait for completion.
+        for _ in 0..100 {
+            if queue.status(&record.id).unwrap().state == JobState::Completed {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        stop.store(true, Ordering::Relaxed);
+        handle.await.unwrap();
+        let completed = queue.status(&record.id).unwrap();
+        assert_eq!(completed.state, JobState::Completed);
+        assert!(queue.read_artifact(&record.id).is_ok());
+        cleanup(&dir);
+    }
+}

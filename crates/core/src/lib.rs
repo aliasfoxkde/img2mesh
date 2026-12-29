@@ -9,6 +9,7 @@ pub mod dense_reconstruction;
 pub mod gaussian_splat;
 pub mod geospatial;
 pub mod image_decode;
+pub mod jobs;
 pub mod mesh_generation;
 pub mod model_package;
 pub mod model_registry;

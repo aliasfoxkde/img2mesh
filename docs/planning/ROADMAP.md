@@ -119,7 +119,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** Durable Axum API job queue (`crates/server/src/jobs.rs`): JSON job store with atomic writes under `IMG2MESH_JOBS_DIR`, submit/status/list/cancel/artifact HTTP endpoints, single in-process worker with 50 ms polling, restart recovery (interrupted running jobs marked failed) and stage-boundary cancellation. Verified by 9 unit tests and a live end-to-end HTTP run.
 
-**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP tools expose safe project/job/artifact operations with filesystem sandbox and bounded inputs.
+**Completed:** MCP job tools (`submit_job`, `job_status`, `list_jobs`, `cancel_job`, `job_artifact`) operate on the shared disk-first job store (`IMG2MESH_JOBS_DIR`), verified cross-process against the API server's worker.
+
+**Planned:** RTK/PPK, GCP adjustment, CRS conversion and residual reports. Georeferenced clouds/meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints. MCP project inspection and export tools with filesystem sandbox and bounded inputs.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 
