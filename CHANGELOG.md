@@ -17,3 +17,4 @@ This project has not shipped an application release.
 - Expand HTTP API with splat PLY validation and CRS validation endpoints.
 - Expand MCP with CRS validation tool.
 - Add benchmark fixtures documentation, license audit and release packaging guides.
+- Add mesh and point-cloud interchange adapters (`artifact_io`): OBJ/STL import and export, PLY/XYZ point-cloud import and export, CLI `export-artifact` command.

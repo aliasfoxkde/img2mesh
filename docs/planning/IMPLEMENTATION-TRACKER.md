@@ -29,8 +29,8 @@ Last updated: 2026-12-28
 | OPFS asset storage | Implemented | Content-hash-keyed asset storage in OPFS with write/read/delete/list operations, quota inspection, Studio UI integration with store/inspect buttons and storage status display |
 | Image decode and metadata | Implemented | Safe JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens, focal length, exposure, GPS, orientation) and provenance tracking |
 | 3D viewer | Implemented | Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display |
-| Mesh import/export | Planned | GLB/glTF, OBJ/MTL, PLY, STL fixtures and adapters |
-| Point-cloud import/export | Planned | PLY/XYZ/PCD; LAS/LAZ with geospatial validation later |
+| Mesh import/export | Implemented | `artifact_io`: OBJ (mixed face formats, negative indices, polygon fan triangulation) and STL (ASCII + binary) import; OBJ/binary-STL export; CLI `export-artifact`; 11 unit tests incl. round trips. GLB/glTF, OBJ/MTL materials planned |
+| Point-cloud import/export | Implemented | `artifact_io`: PLY (ASCII + binary little-endian) and XYZ import; ASCII PLY export with colors/normals; CLI `export-artifact`. PCD, LAS/LAZ with geospatial validation planned |
 | Gaussian-splat import/export | Contract types implemented | GaussianSplat/GaussianSplatCloud types, PLY parser with validation (NaN/Inf checks, quaternion normalization, bounding box); SOG/SPZ/SPLAT/KSPLAT formats planned |
 | Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
@@ -55,7 +55,7 @@ Complete Phase 1: make CI green, persist/reopen a project, decode and retain sel
 
 ### Latest validation
 
-Working tree (single-image contracts, Gaussian splat, geospatial, CLI/API/MCP expansion) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (62 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), and `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only). CLI pipeline smoke-tested end-to-end on generated PNG fixtures (capture-qa → SfM → dense → mesh OBJ; splat PLY and CRS validation). Workspace-wide validation requires the managed host queue.
+Working tree (single-image contracts, Gaussian splat, geospatial, CLI/API/MCP expansion, artifact interchange adapters) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (73 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), and `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only). CLI pipeline smoke-tested end-to-end on generated PNG fixtures (capture-qa → SfM → dense → mesh OBJ → PLY/XYZ/STL export → OBJ round trip; splat PLY and CRS validation). Workspace-wide validation requires the managed host queue.
 
 
 ## Deterministic relief implementation

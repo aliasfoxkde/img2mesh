@@ -2,6 +2,9 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use img2mesh_core::{
     BinaryMask, ProjectManifest, RuntimeCapabilities,
+    artifact_io::{
+        detect_mesh_format, export_obj_parts, export_point_cloud_ply, export_stl_parts, parse_mesh,
+    },
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
     extrude_binary_mask,
@@ -100,6 +103,21 @@ enum Command {
         #[arg(long, default_value = "mesh.obj")]
         output: PathBuf,
     },
+    /// Export a dense point cloud JSON or mesh file to an interchange format.
+    ExportArtifact {
+        /// Input path: dense point cloud JSON (kind point-cloud) or mesh OBJ/STL (kind mesh).
+        #[arg(long)]
+        input: PathBuf,
+        /// Artifact kind: point-cloud or mesh.
+        #[arg(long)]
+        kind: String,
+        /// Output format: ply, xyz (point-cloud); obj, stl (mesh).
+        #[arg(long)]
+        format: String,
+        /// Output path.
+        #[arg(long)]
+        output: PathBuf,
+    },
     /// Parse and validate a Gaussian splat PLY file.
     ValidateSplat {
         /// Input PLY file path.
@@ -176,36 +194,6 @@ fn parse_method(name: &str) -> Result<SurfaceReconstructionMethod> {
             "unknown surface reconstruction method '{other}' (expected poisson, ball_pivoting or alpha_shapes)"
         ),
     }
-}
-
-fn mesh_to_obj(mesh: &img2mesh_core::reconstruction::MeshGenerationResult) -> String {
-    let mut out = String::new();
-    out.push_str("# img2mesh mesh generation output\n");
-    for [x, y, z] in &mesh.vertices {
-        out.push_str(&format!("v {x} {y} {z}\n"));
-    }
-    for [nx, ny, nz] in &mesh.normals {
-        out.push_str(&format!("vn {nx} {ny} {nz}\n"));
-    }
-    for [u, v] in &mesh.uvs {
-        out.push_str(&format!("vt {u} {v}\n"));
-    }
-    for [a, b, c] in &mesh.triangles {
-        // OBJ indices are 1-based; reference position and normal per vertex.
-        out.push_str(&format!(
-            "f {}/{}/{} {}/{}/{} {}/{}/{}\n",
-            a + 1,
-            a + 1,
-            a + 1,
-            b + 1,
-            b + 1,
-            b + 1,
-            c + 1,
-            c + 1,
-            c + 1
-        ));
-    }
-    out
 }
 
 fn main() -> Result<()> {
@@ -360,8 +348,11 @@ fn main() -> Result<()> {
             };
             let mesh = generate_mesh(&cloud, &settings)
                 .map_err(|error| anyhow::anyhow!("mesh generation failed: {error}"))?;
-            fs::write(&output, mesh_to_obj(&mesh))
-                .with_context(|| format!("could not write {}", output.display()))?;
+            fs::write(
+                &output,
+                export_obj_parts(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles),
+            )
+            .with_context(|| format!("could not write {}", output.display()))?;
             println!(
                 "Generated {} vertices and {} triangles via {}; OBJ at {}",
                 mesh.vertices.len(),
@@ -370,6 +361,62 @@ fn main() -> Result<()> {
                 output.display()
             );
         }
+        Command::ExportArtifact {
+            input,
+            kind,
+            format,
+            output,
+        } => match kind.as_str() {
+            "point-cloud" => {
+                let contents = fs::read_to_string(&input)
+                    .with_context(|| format!("could not read {}", input.display()))?;
+                let cloud: DensePointCloud = serde_json::from_str(&contents)
+                    .with_context(|| format!("invalid point cloud JSON in {}", input.display()))?;
+                let data = match format.as_str() {
+                    "ply" => export_point_cloud_ply(&cloud),
+                    "xyz" => {
+                        let mut text = String::new();
+                        for p in &cloud.positions {
+                            text.push_str(&format!("{} {} {}\n", p[0], p[1], p[2]));
+                        }
+                        text.into_bytes()
+                    }
+                    _ => bail!("unsupported point-cloud format '{format}' (expected ply or xyz)"),
+                };
+                fs::write(&output, data)
+                    .with_context(|| format!("could not write {}", output.display()))?;
+                println!(
+                    "Exported {} points as {format} to {}",
+                    cloud.positions.len(),
+                    output.display()
+                );
+            }
+            "mesh" => {
+                let data = fs::read(&input)
+                    .with_context(|| format!("could not read {}", input.display()))?;
+                let format_in = detect_mesh_format(&data).ok_or_else(|| {
+                    anyhow::anyhow!("could not detect mesh format of {}", input.display())
+                })?;
+                let mesh = parse_mesh(&data, format_in)
+                    .map_err(|error| anyhow::anyhow!("mesh parse failed: {error}"))?;
+                let out = match format.as_str() {
+                    "obj" => {
+                        export_obj_parts(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles)
+                            .into_bytes()
+                    }
+                    "stl" => export_stl_parts(&mesh.vertices, &mesh.triangles),
+                    _ => bail!("unsupported mesh format '{format}' (expected obj or stl)"),
+                };
+                fs::write(&output, out)
+                    .with_context(|| format!("could not write {}", output.display()))?;
+                println!(
+                    "Exported {} triangles as {format} to {}",
+                    mesh.triangles.len(),
+                    output.display()
+                );
+            }
+            _ => bail!("unknown artifact kind '{kind}' (expected point-cloud or mesh)"),
+        },
         Command::ValidateSplat { ply_file } => {
             let data = fs::read(&ply_file)
                 .with_context(|| format!("could not read {}", ply_file.display()))?;
