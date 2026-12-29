@@ -129,7 +129,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** MCP project inspection and export tools with filesystem sandbox and bounded inputs: `inspect_project` (manifest validation plus project/capture/artifact summary JSON) and `export_project` (bounded ZIP archive of manifest plus every referenced capture and artifact file). Sandboxed by an explicit `IMG2MESH_PROJECT_ROOT`, canonical path checks that reject escapes, a 10 MiB manifest cap and 4096-file / 512 MiB export bounds. Verified by a live stdio end-to-end run (inspect summary, archive round-trip through the core reader, escape rejection, missing-root rejection).
 
-**Planned:** RTK/PPK priors, CRS conversion. Georeferenced meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Dedicated worker processes, job retention rules and mid-execution checkpoints.
+**Completed:** Job retention and a dedicated worker process: `JobQueue::prune_terminal` with a `RetentionPolicy` (max age, max keep) removes terminal job records and their artifacts while never touching queued/running jobs, applied by the HTTP API on startup and every 60 s via `IMG2MESH_JOB_RETENTION_MS`/`IMG2MESH_JOB_RETENTION_MAX`; `img2mesh worker` CLI command drives the shared store as a dedicated worker and `IMG2MESH_API_NO_WORKER=1` runs the API without an in-process worker. Verified by 3 new core unit tests (12 jobs total, 134 core) and a live HTTP end-to-end run (retention pruning and cross-process worker completion).
+
+**Planned:** RTK/PPK priors, CRS conversion. Georeferenced meshes, orthomosaic/DSM/DTM where scope warrants. Full CLI inspect/import/reconstruct/resume/export commands with actual processing. Mid-execution checkpoints.
 
 **Exit:** contract-tested native interfaces and validated geospatial deliverables.
 
