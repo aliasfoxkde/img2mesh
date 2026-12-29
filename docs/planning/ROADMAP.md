@@ -91,7 +91,7 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Planned:** Q4/Q5/Q6/Q8 GGUF quantization evaluation with Q8 baseline and per-backend (CUDA/Vulkan/WebGPU) validation.
 
-**Planned:** Component-aware model registry with on-demand loading/release and VRAM/RAM reporting.
+**In progress:** Component-aware model registry implemented in core (`model_registry`): per-component register/load/release with device/system residency, memory budgets with `BudgetExceeded` enforcement, `release_all`, per-model listing and `MemoryReport` (device/system bytes, budgets, remaining capacity, loaded count). Adapter integration reporting real device memory remains planned.
 
 **Planned:** Backend-neutral inference interface distinguishing true in-browser WebGPU from local/remote execution.
 

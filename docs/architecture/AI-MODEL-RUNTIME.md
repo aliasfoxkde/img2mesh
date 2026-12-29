@@ -37,6 +37,10 @@ Reject traversal paths, mismatched hashes, unexpected files where strict mode is
 
 The core crate implements this contract: `ModelPackageManifest::validate()` checks schema version, required identifiers, path safety, duplicates, declared roles, hash format, license records and attribution; `verify_package_files()` checks presence, byte length and SHA-256 of declared files and rejects undeclared files in strict mode. The CLI exposes both as `validate-model-package`.
 
+## Component-aware model registry
+
+The core crate provides `model_registry::ModelRegistry`: components (weights, decoders, configs) are registered independently and loaded/released on demand into device or system residency. Configurable memory budgets reject loads that would exceed them (`BudgetExceeded`); `release_all` frees everything; `MemoryReport` snapshots device/system bytes, budgets, remaining capacity and loaded-component count. Adapters report real device memory into the registry; the registry itself performs no I/O and executes no model code.
+
 ## Runtime adapters
 
 ### Browser

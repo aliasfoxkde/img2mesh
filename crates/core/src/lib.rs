@@ -11,6 +11,7 @@ pub mod geospatial;
 pub mod image_decode;
 pub mod mesh_generation;
 pub mod model_package;
+pub mod model_registry;
 pub mod preprocessing;
 pub mod project;
 pub mod reconstruction;

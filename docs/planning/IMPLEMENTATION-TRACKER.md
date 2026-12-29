@@ -39,7 +39,7 @@ Last updated: 2026-12-29
 | Single-image AI inference | Contract types implemented | Model package manifest, runtime adapter interface, preprocessing contracts for TripoSR/TripoSG/TRELLIS.2; model package inspection implemented (manifest validation, SHA-256 file verification, strict mode, CLI `validate-model-package`); browser ONNX/WebGPU experiment and model validation planned |
 | TRELLIS.2 1024-only strategy | Planned | No 512 selector; audit shared vs resolution-specific transformers; benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance |
 | GGUF quantization evaluation | Planned | Q4/Q5/Q6/Q8 with Q8 baseline; per-backend (CUDA/Vulkan/WebGPU) validation |
-| Component-aware model registry | Planned | On-demand loading/release; VRAM/RAM reporting |
+| Component-aware model registry | Implemented (core) | `model_registry`: per-component register/load/release with device/system residency, memory budgets with `BudgetExceeded` enforcement, `release_all`, per-model listing, `MemoryReport` (device/system bytes, budgets, remaining, loaded count); 11 unit tests. Adapter integration (browser/native reporting real device memory) planned |
 | Backend-neutral inference interface | Planned | Distinguish true in-browser WebGPU from local/remote execution |
 | Reproducible benchmark + documentation | Planned | Architecture, AI-MODEL-RUNTIME, roadmap, tracker, handoff updates with license attribution |
 | Gaussian-splat optimization/training | Planned | Native/remote first; browser training separately researched |
@@ -63,6 +63,8 @@ Phase 1 browser slice is complete: projects persist and reopen with original cap
 Working tree (header-driven splat PLY parser, byte-based viewer loaders, dedicated splat renderer, real-byte project save/reopen/delete, pending-model queue, cooperative reconstruction cancellation) passed local validation: `cargo fmt --all -- --check` (clean), `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (77 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; remaining warnings are dead-code notices for viewer methods not yet wired into the UI), and `cargo build -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (native binaries built). Splat parser tests cover header-driven property resolution, column reordering, `f_dc_*` vs RGB color, sigmoid opacity, quaternion/scale parsing, NaN/Inf rejection and binary-PLY rejection.
 
 Model package inspection (manifest validation, SHA-256 verification, strict mode) passed local validation: 89 core tests (0 failures), clippy clean on core/cli/server/mcp, `cargo check -p img2mesh-web --target wasm32-unknown-unknown` compiles. CLI `validate-model-package` verified end-to-end: valid package passes, tampered file rejected with size/hash mismatch, traversal path rejected, strict mode rejects undeclared files.
+
+Component-aware model registry passed local validation: 100 core tests (0 failures, 11 registry tests), clippy clean on core/cli/server/mcp `--all-targets -- -D warnings`, `cargo fmt --all -- --check` clean, wasm check compiles. Registry tests cover register/load/release, duplicate/unknown/double-load rejection, device and system budget enforcement, `release_all`, per-model listing and memory-report remaining capacity.
 
 
 ## Deterministic relief implementation
