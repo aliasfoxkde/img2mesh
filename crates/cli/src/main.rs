@@ -14,7 +14,7 @@ use img2mesh_core::{
     gaussian_splat::{parse_ply_splats, validate_splat_cloud},
     geospatial::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
-        compute_gcp_residuals, transform_point_cloud, validate_crs,
+        compute_gcp_residuals, fit_transform_parameters, transform_point_cloud, validate_crs,
     },
     mesh_generation::generate_mesh,
     reconstruction::{
@@ -155,6 +155,30 @@ enum Command {
         gcps: Option<PathBuf>,
         /// Output path; format selected by extension: .ply, .xyz or .json.
         #[arg(long, default_value = "georeferenced.ply")]
+        output: PathBuf,
+    },
+    /// Fit georeferencing transform parameters from ground-control observations.
+    FitTransform {
+        /// GCP observations JSON: array of {gcp_id, source_position, target_position}.
+        #[arg(long)]
+        gcps: PathBuf,
+        /// Transform type to fit: affine or helmert.
+        #[arg(long, default_value = "affine")]
+        r#type: String,
+        /// Source CRS name.
+        #[arg(long, default_value = "Source frame")]
+        source_crs_name: String,
+        /// Source CRS EPSG code.
+        #[arg(long)]
+        source_epsg: Option<u32>,
+        /// Target CRS name.
+        #[arg(long, default_value = "Target frame")]
+        target_crs_name: String,
+        /// Target CRS EPSG code.
+        #[arg(long)]
+        target_epsg: Option<u32>,
+        /// Output path for the fitted GeoreferencingTransform JSON.
+        #[arg(long, default_value = "fitted_transform.json")]
         output: PathBuf,
     },
     /// Validate a model package manifest and verify its files.
@@ -628,6 +652,72 @@ fn main() -> Result<()> {
                 transform_type_name(&geotransform.transform_type),
                 output.display()
             );
+        }
+        Command::FitTransform {
+            gcps,
+            r#type,
+            source_crs_name,
+            source_epsg,
+            target_crs_name,
+            target_epsg,
+            output,
+        } => {
+            let transform_type = match r#type.to_ascii_lowercase().as_str() {
+                "affine" => TransformType::Affine,
+                "helmert" => TransformType::Helmert,
+                other => bail!("unsupported transform type '{other}' (expected affine or helmert)"),
+            };
+
+            let gcp_contents = fs::read_to_string(&gcps)
+                .with_context(|| format!("could not read {}", gcps.display()))?;
+            let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
+                .with_context(|| format!("invalid GCP observations JSON in {}", gcps.display()))?;
+
+            let parameters = fit_transform_parameters(&observations, transform_type)
+                .map_err(|error| anyhow::anyhow!("transform fitting failed: {error}"))?;
+
+            let source_crs = CoordinateReferenceSystem {
+                epsg_code: source_epsg,
+                name: source_crs_name.clone(),
+                crs_type: CrsType::Local,
+                wkt: None,
+                proj_string: None,
+            };
+            let target_crs = CoordinateReferenceSystem {
+                epsg_code: target_epsg,
+                name: target_crs_name.clone(),
+                crs_type: CrsType::Local,
+                wkt: None,
+                proj_string: None,
+            };
+            validate_crs(&source_crs)
+                .map_err(|error| anyhow::anyhow!("source CRS invalid: {error}"))?;
+            validate_crs(&target_crs)
+                .map_err(|error| anyhow::anyhow!("target CRS invalid: {error}"))?;
+
+            let fitted = GeoreferencingTransform {
+                source_crs,
+                target_crs,
+                transform_type,
+                parameters: parameters.clone(),
+                residual_error_m: None,
+            };
+            let report = compute_gcp_residuals(&fitted, &observations)
+                .map_err(|error| anyhow::anyhow!("GCP residual computation failed: {error}"))?;
+
+            let mut fitted = fitted;
+            fitted.residual_error_m = Some(report.rms);
+            write_json(&output, &fitted)?;
+
+            println!(
+                "Fitted {} transform over {} GCP observations: RMS {:.6}, mean {:.6}, max {:.6}",
+                transform_type_name(&transform_type),
+                report.point_count,
+                report.rms,
+                report.mean,
+                report.max
+            );
+            println!("Fitted transform written to {}", output.display());
         }
     }
     Ok(())

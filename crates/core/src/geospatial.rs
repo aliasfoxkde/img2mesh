@@ -603,6 +603,294 @@ pub fn transform_point_cloud(
     })
 }
 
+/// Solve a square linear system with Gaussian elimination and partial pivoting.
+fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Result<Vec<f64>, String> {
+    let size = rhs.len();
+    if matrix.len() != size {
+        return Err(format!(
+            "Linear system size mismatch: {} rows vs {} right-hand side",
+            matrix.len(),
+            size
+        ));
+    }
+
+    for col in 0..size {
+        let mut pivot = col;
+        for row in col + 1..size {
+            if matrix[row][col].abs() > matrix[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        if matrix[pivot][col].abs() < 1e-12 {
+            return Err("Linear system is singular or ill-conditioned".to_string());
+        }
+        matrix.swap(col, pivot);
+        rhs.swap(col, pivot);
+
+        for row in col + 1..size {
+            let factor = matrix[row][col] / matrix[col][col];
+            for j in col..size {
+                matrix[row][j] -= factor * matrix[col][j];
+            }
+            rhs[row] -= factor * rhs[col];
+        }
+    }
+
+    let mut solution = vec![0.0; size];
+    for row in (0..size).rev() {
+        let mut sum = rhs[row];
+        for j in row + 1..size {
+            sum -= matrix[row][j] * solution[j];
+        }
+        solution[row] = sum / matrix[row][row];
+    }
+    Ok(solution)
+}
+
+/// Validate point pairs for transform fitting.
+fn validate_point_pairs(
+    source: &[[f64; 3]],
+    target: &[[f64; 3]],
+    minimum: usize,
+) -> Result<(), String> {
+    if source.len() != target.len() {
+        return Err(format!(
+            "Point count mismatch: {} source vs {} target",
+            source.len(),
+            target.len()
+        ));
+    }
+    if source.len() < minimum {
+        return Err(format!(
+            "Transform fitting requires at least {} point pairs, got {}",
+            minimum,
+            source.len()
+        ));
+    }
+    for (index, (src, tgt)) in source.iter().zip(target.iter()).enumerate() {
+        if !src.iter().chain(tgt.iter()).all(|value| value.is_finite()) {
+            return Err(format!("Point pair {} contains non-finite values", index));
+        }
+    }
+    Ok(())
+}
+
+/// Fit an affine 3×4 transform mapping source points to target points by least squares.
+///
+/// Each output coordinate is solved independently from the normal equations of
+/// the design matrix `[x, y, z, 1]`. Requires at least 4 point pairs.
+pub fn fit_affine_transform(
+    source: &[[f64; 3]],
+    target: &[[f64; 3]],
+) -> Result<[[f64; 4]; 3], String> {
+    validate_point_pairs(source, target, 4)?;
+
+    let mut matrix = [[0.0f64; 4]; 3];
+    for coordinate in 0..3 {
+        let mut normal = vec![vec![0.0f64; 4]; 4];
+        let mut rhs = vec![0.0f64; 4];
+        for (src, tgt) in source.iter().zip(target.iter()) {
+            let row = [src[0], src[1], src[2], 1.0];
+            for r in 0..4 {
+                rhs[r] += row[r] * tgt[coordinate];
+                for c in 0..4 {
+                    normal[r][c] += row[r] * row[c];
+                }
+            }
+        }
+        let solution = solve_linear_system(normal, rhs)?;
+        matrix[coordinate] = [solution[0], solution[1], solution[2], solution[3]];
+    }
+    Ok(matrix)
+}
+
+/// Apply Helmert parameters `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]` to a point.
+fn apply_helmert_values(params: &[f64; 7], point: [f64; 3]) -> [f64; 3] {
+    let rotation = helmert_rotation(params);
+    let scale = params[6];
+    [
+        scale * (rotation[0][0] * point[0] + rotation[0][1] * point[1] + rotation[0][2] * point[2])
+            + params[0],
+        scale * (rotation[1][0] * point[0] + rotation[1][1] * point[1] + rotation[1][2] * point[2])
+            + params[1],
+        scale * (rotation[2][0] * point[0] + rotation[2][1] * point[1] + rotation[2][2] * point[2])
+            + params[2],
+    ]
+}
+
+/// Fit a Helmert 7-parameter transform `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]`
+/// from source/target point pairs using Gauss-Newton iteration with a numerical
+/// Jacobian.
+///
+/// The initial estimate aligns centroids and matches RMS radii for scale.
+/// Requires at least 3 point pairs.
+pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result<[f64; 7], String> {
+    validate_point_pairs(source, target, 3)?;
+
+    let count = source.len() as f64;
+    let source_centroid: [f64; 3] = [
+        source.iter().map(|point| point[0]).sum::<f64>() / count,
+        source.iter().map(|point| point[1]).sum::<f64>() / count,
+        source.iter().map(|point| point[2]).sum::<f64>() / count,
+    ];
+    let target_centroid: [f64; 3] = [
+        target.iter().map(|point| point[0]).sum::<f64>() / count,
+        target.iter().map(|point| point[1]).sum::<f64>() / count,
+        target.iter().map(|point| point[2]).sum::<f64>() / count,
+    ];
+    let source_radius: f64 = source
+        .iter()
+        .map(|point| {
+            let dx = point[0] - source_centroid[0];
+            let dy = point[1] - source_centroid[1];
+            let dz = point[2] - source_centroid[2];
+            dx * dx + dy * dy + dz * dz
+        })
+        .sum::<f64>()
+        .sqrt()
+        / count.sqrt();
+    let target_radius: f64 = target
+        .iter()
+        .map(|point| {
+            let dx = point[0] - target_centroid[0];
+            let dy = point[1] - target_centroid[1];
+            let dz = point[2] - target_centroid[2];
+            dx * dx + dy * dy + dz * dz
+        })
+        .sum::<f64>()
+        .sqrt()
+        / count.sqrt();
+    let initial_scale = if source_radius > 1e-12 {
+        target_radius / source_radius
+    } else {
+        1.0
+    };
+
+    let mut params = [
+        target_centroid[0] - source_centroid[0],
+        target_centroid[1] - source_centroid[1],
+        target_centroid[2] - source_centroid[2],
+        0.0,
+        0.0,
+        0.0,
+        initial_scale,
+    ];
+
+    let residual_norm = |params: &[f64; 7]| -> f64 {
+        source
+            .iter()
+            .zip(target.iter())
+            .map(|(src, tgt)| {
+                let transformed = apply_helmert_values(params, *src);
+                let dx = transformed[0] - tgt[0];
+                let dy = transformed[1] - tgt[1];
+                let dz = transformed[2] - tgt[2];
+                dx * dx + dy * dy + dz * dz
+            })
+            .sum::<f64>()
+    };
+
+    let mut previous_norm = residual_norm(&params);
+    for _ in 0..200 {
+        // Numerical Jacobian (central differences) of the residual vector.
+        let mut jacobian = vec![vec![0.0f64; 7]; source.len() * 3];
+        for parameter in 0..7 {
+            let step = 1e-6;
+            let mut plus = params;
+            let mut minus = params;
+            plus[parameter] += step;
+            minus[parameter] -= step;
+            for (index, (src, _)) in source.iter().zip(target.iter()).enumerate() {
+                let transformed_plus = apply_helmert_values(&plus, *src);
+                let transformed_minus = apply_helmert_values(&minus, *src);
+                for coordinate in 0..3 {
+                    jacobian[index * 3 + coordinate][parameter] = (transformed_plus[coordinate]
+                        - transformed_minus[coordinate])
+                        / (2.0 * step);
+                }
+            }
+        }
+
+        // Residual vector: transformed minus target.
+        let residual: Vec<f64> = source
+            .iter()
+            .zip(target.iter())
+            .flat_map(|(src, tgt)| {
+                let transformed = apply_helmert_values(&params, *src);
+                [
+                    transformed[0] - tgt[0],
+                    transformed[1] - tgt[1],
+                    transformed[2] - tgt[2],
+                ]
+            })
+            .collect();
+
+        // Normal equations: (JᵀJ) δ = -Jᵀr.
+        let mut normal = vec![vec![0.0f64; 7]; 7];
+        let mut rhs = vec![0.0f64; 7];
+        for r in 0..7 {
+            for (index, row) in jacobian.iter().enumerate() {
+                rhs[r] -= row[r] * residual[index];
+            }
+            for c in 0..7 {
+                normal[r][c] = jacobian.iter().map(|row| row[r] * row[c]).sum::<f64>();
+            }
+        }
+
+        let delta = solve_linear_system(normal, rhs)?;
+        for parameter in 0..7 {
+            params[parameter] += delta[parameter];
+        }
+
+        let current_norm = residual_norm(&params);
+        let step_norm = delta.iter().map(|value| value * value).sum::<f64>().sqrt();
+        if step_norm < 1e-12 || (previous_norm - current_norm).abs() < 1e-14 {
+            break;
+        }
+        previous_norm = current_norm;
+    }
+
+    Ok(params)
+}
+
+/// Fit transform parameters from ground-control observations.
+///
+/// Returns the JSON parameters for the requested transform type: a 3×4 matrix
+/// for affine, a 7-element array for Helmert. Identity and PROJ transforms
+/// cannot be fitted and are rejected.
+pub fn fit_transform_parameters(
+    observations: &[GcpObservation],
+    transform_type: TransformType,
+) -> Result<serde_json::Value, String> {
+    if observations.is_empty() {
+        return Err("Cannot fit transform from empty GCP observation set".to_string());
+    }
+
+    let source: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.source_position)
+        .collect();
+    let target: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.target_position)
+        .collect();
+
+    match transform_type {
+        TransformType::Affine => {
+            let matrix = fit_affine_transform(&source, &target)?;
+            Ok(serde_json::json!(matrix))
+        }
+        TransformType::Helmert => {
+            let params = fit_helmert_transform(&source, &target)?;
+            Ok(serde_json::json!(params))
+        }
+        TransformType::Identity => {
+            Err("Identity transform cannot be fitted; provide parameters explicitly".to_string())
+        }
+        TransformType::Proj => Err("PROJ pipeline transforms cannot be fitted".to_string()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -932,5 +1220,157 @@ mod tests {
         assert_eq!(report.point_count, 2);
 
         assert!(compute_gcp_residuals(&transform, &[]).is_err());
+    }
+
+    #[test]
+    fn test_fit_affine_transform_recovers_known_matrix() {
+        // Known affine: rotation 90° about Z plus translation [10, 20, 30].
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 1.0],
+            [2.0, -1.0, 0.5],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| [-point[1] + 10.0, point[0] + 20.0, point[2] + 30.0])
+            .collect();
+
+        let matrix = fit_affine_transform(&source, &target).unwrap();
+        let expected = [
+            [0.0, -1.0, 0.0, 10.0],
+            [1.0, 0.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 30.0],
+        ];
+        for i in 0..3 {
+            for j in 0..4 {
+                assert!(
+                    (matrix[i][j] - expected[i][j]).abs() < 1e-9,
+                    "matrix[{i}][{}] = {} != {}",
+                    j,
+                    matrix[i][j],
+                    expected[i][j]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_fit_affine_transform_requires_four_pairs() {
+        let source = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        let target = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        assert!(fit_affine_transform(&source, &target).is_err());
+    }
+
+    #[test]
+    fn test_fit_affine_transform_rejects_mismatched_counts() {
+        let source = [[0.0, 0.0, 0.0]; 4];
+        let target = [[1.0, 0.0, 0.0]; 3];
+        assert!(fit_affine_transform(&source, &target).is_err());
+    }
+
+    #[test]
+    fn test_fit_helmert_transform_recovers_known_parameters() {
+        // Known Helmert: translation [5, -3, 7], rotation (10°, 20°, 30°), scale 2.
+        let params = [5.0, -3.0, 7.0, 10.0, 20.0, 30.0, 2.0];
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| apply_helmert_values(&params, *point))
+            .collect();
+
+        let fitted = fit_helmert_transform(&source, &target).unwrap();
+        for i in 0..7 {
+            assert!(
+                (fitted[i] - params[i]).abs() < 1e-6,
+                "parameter {} = {} != {}",
+                i,
+                fitted[i],
+                params[i]
+            );
+        }
+    }
+
+    #[test]
+    fn test_fit_helmert_transform_requires_three_pairs() {
+        let source = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        let target = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+        assert!(fit_helmert_transform(&source, &target).is_err());
+    }
+
+    #[test]
+    fn test_fit_transform_parameters_dispatch() {
+        let observations = vec![
+            GcpObservation {
+                gcp_id: "a".to_string(),
+                source_position: [0.0, 0.0, 0.0],
+                target_position: [10.0, 20.0, 30.0],
+            },
+            GcpObservation {
+                gcp_id: "b".to_string(),
+                source_position: [1.0, 0.0, 0.0],
+                target_position: [10.0, 30.0, 30.0],
+            },
+            GcpObservation {
+                gcp_id: "c".to_string(),
+                source_position: [0.0, 1.0, 0.0],
+                target_position: [9.0, 20.0, 30.0],
+            },
+            GcpObservation {
+                gcp_id: "d".to_string(),
+                source_position: [0.0, 0.0, 1.0],
+                target_position: [10.0, 20.0, 40.0],
+            },
+        ];
+
+        let affine = fit_transform_parameters(&observations, TransformType::Affine).unwrap();
+        assert!(affine.is_array());
+        assert_eq!(affine.as_array().unwrap().len(), 3);
+
+        let helmert = fit_transform_parameters(&observations, TransformType::Helmert).unwrap();
+        assert_eq!(helmert.as_array().unwrap().len(), 7);
+
+        assert!(fit_transform_parameters(&observations, TransformType::Identity).is_err());
+        assert!(fit_transform_parameters(&observations, TransformType::Proj).is_err());
+        assert!(fit_transform_parameters(&[], TransformType::Affine).is_err());
+    }
+
+    #[test]
+    fn test_fit_transform_round_trips_through_apply() {
+        // Fit an affine from noisy observations, then verify the fitted
+        // transform reproduces the targets within tolerance.
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| [point[0] * 2.0 + 1.0, point[1] * 0.5 - 2.0, point[2] + 3.0])
+            .collect();
+        let observations: Vec<GcpObservation> = source
+            .iter()
+            .zip(target.iter())
+            .enumerate()
+            .map(|(index, (src, tgt))| GcpObservation {
+                gcp_id: format!("gcp-{index}"),
+                source_position: *src,
+                target_position: *tgt,
+            })
+            .collect();
+
+        let parameters = fit_transform_parameters(&observations, TransformType::Affine).unwrap();
+        let transform = test_transform(TransformType::Affine, parameters);
+        let report = compute_gcp_residuals(&transform, &observations).unwrap();
+        assert!(report.max < 1e-9, "max residual {}", report.max);
     }
 }
