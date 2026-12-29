@@ -22,6 +22,38 @@ use wasm_bindgen_futures::JsFuture;
 const THREE_MODULE_URL: &str =
     "https://cdn.jsdelivr.net/npm/three@0.169.0/build/three.module.min.js";
 
+/// Vertex shader for the dedicated Gaussian splat point-sprite renderer.
+/// Point size is driven by the per-splat anisotropic scale attribute.
+const SPLAT_VERTEX_SHADER: &str = r#"
+attribute vec3 aScale;
+attribute vec3 aColor;
+attribute float aOpacity;
+varying vec3 vColor;
+varying float vOpacity;
+void main() {
+    vColor = aColor;
+    vOpacity = aOpacity;
+    vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
+    float splatRadius = max(aScale.x, max(aScale.y, aScale.z));
+    gl_PointSize = clamp(splatRadius * 300.0 / -mvPosition.z, 1.0, 64.0);
+    gl_Position = projectionMatrix * mvPosition;
+}
+"#;
+
+/// Fragment shader for the dedicated Gaussian splat point-sprite renderer.
+/// Renders a soft Gaussian-disc sprite with per-splat opacity.
+const SPLAT_FRAGMENT_SHADER: &str = r#"
+varying vec3 vColor;
+varying float vOpacity;
+void main() {
+    vec2 uv = gl_PointCoord - vec2(0.5);
+    float d = length(uv) * 2.0;
+    float falloff = exp(-d * d * 4.0);
+    if (falloff < 0.01) discard;
+    gl_FragColor = vec4(vColor, vOpacity * falloff);
+}
+"#;
+
 /// Orbit camera state shared between event handlers and the render loop.
 #[derive(Debug)]
 struct OrbitState {
@@ -451,7 +483,7 @@ impl ThreeJsViewer {
         }
     }
 
-    /// Load a mesh asset from an asset handle.
+    /// Load a mesh asset from an asset handle (OBJ text source).
     pub fn load_mesh(&mut self, handle: &ViewerAssetHandle) -> Result<(), String> {
         if handle.kind != ViewerAssetKind::Mesh {
             return Err(format!("Expected mesh asset, got {:?}", handle.kind));
@@ -464,6 +496,28 @@ impl ThreeJsViewer {
         )
         .map_err(|e| format!("Failed to parse mesh: {e}"))?;
 
+        let name = handle
+            .display_name
+            .as_deref()
+            .unwrap_or(handle.asset_id.as_str());
+        self.add_mesh_object(&mesh, name)
+    }
+
+    /// Load a mesh from raw bytes, detecting GLB/OBJ/STL from the content.
+    pub fn load_mesh_bytes(&mut self, data: &[u8], display_name: &str) -> Result<(), String> {
+        let format = img2mesh_core::artifact_io::detect_mesh_format(data)
+            .ok_or_else(|| "Could not detect mesh format from file content".to_string())?;
+        let mesh = img2mesh_core::artifact_io::parse_mesh(data, format)
+            .map_err(|e| format!("Failed to parse mesh: {e}"))?;
+        self.add_mesh_object(&mesh, display_name)
+    }
+
+    /// Build a Three.js Mesh from a parsed mesh and add it to the scene.
+    fn add_mesh_object(
+        &mut self,
+        mesh: &img2mesh_core::artifact_io::ImportedMesh,
+        name: &str,
+    ) -> Result<(), String> {
         self.clear_current_asset();
 
         let geometry =
@@ -488,13 +542,18 @@ impl ThreeJsViewer {
             "Mesh",
             &[geometry.into(), material.into()],
         )?;
+        let _ = Reflect::set(
+            &mesh_object,
+            &JsValue::from_str("name"),
+            &JsValue::from_str(name),
+        );
 
         Self::call_method_void(&self.scene, "add", &[mesh_object.clone().into()])?;
         self.current_asset = Some(mesh_object);
         Ok(())
     }
 
-    /// Load a point cloud asset from an asset handle.
+    /// Load a point cloud asset from an asset handle (PLY text source).
     pub fn load_point_cloud(&mut self, handle: &ViewerAssetHandle) -> Result<(), String> {
         if handle.kind != ViewerAssetKind::PointCloud {
             return Err(format!("Expected point cloud asset, got {:?}", handle.kind));
@@ -507,6 +566,22 @@ impl ThreeJsViewer {
         )
         .map_err(|e| format!("Failed to parse point cloud: {e}"))?;
 
+        self.load_point_cloud_data(&cloud.positions, &cloud.colors)
+    }
+
+    /// Load a point cloud from raw bytes, detecting PLY vs XYZ from the content.
+    pub fn load_point_cloud_bytes(
+        &mut self,
+        data: &[u8],
+        _display_name: &str,
+    ) -> Result<(), String> {
+        let format = if data.starts_with(b"ply") {
+            img2mesh_core::artifact_io::PointCloudFormat::Ply
+        } else {
+            img2mesh_core::artifact_io::PointCloudFormat::Xyz
+        };
+        let cloud = img2mesh_core::artifact_io::parse_point_cloud(data, format)
+            .map_err(|e| format!("Failed to parse point cloud: {e}"))?;
         self.load_point_cloud_data(&cloud.positions, &cloud.colors)
     }
 
@@ -570,33 +645,135 @@ impl ThreeJsViewer {
     }
 
     /// Load a Gaussian splat asset from an asset handle.
-    ///
-    /// This renders splats as colored point sprites with size proportional to
-    /// scale. This is an approximation; full 3DGS rendering requires a
-    /// dedicated splat renderer.
     pub fn load_splat(&mut self, handle: &ViewerAssetHandle) -> Result<(), String> {
         if handle.kind != ViewerAssetKind::GaussianSplat {
             return Err(format!("Expected splat asset, got {:?}", handle.kind));
         }
+        let name = handle
+            .display_name
+            .as_deref()
+            .unwrap_or(handle.asset_id.as_str());
+        self.load_splat_bytes(handle.source.as_bytes(), name)
+    }
 
-        // Parse the PLY splat data using the core parser.
-        let splat_cloud = img2mesh_core::gaussian_splat::parse_ply_splats(handle.source.as_bytes())
+    /// Load Gaussian splats from raw PLY bytes with the dedicated splat renderer.
+    pub fn load_splat_bytes(&mut self, data: &[u8], display_name: &str) -> Result<(), String> {
+        let cloud = img2mesh_core::gaussian_splat::parse_ply_splats(data)
             .map_err(|e| format!("Failed to parse splats: {e}"))?;
+        self.load_splat_cloud(&cloud, display_name)
+    }
 
-        let positions: Vec<[f64; 3]> = splat_cloud
-            .splats
-            .iter()
-            .map(|s| {
-                [
-                    s.position[0] as f64,
-                    s.position[1] as f64,
-                    s.position[2] as f64,
-                ]
-            })
-            .collect();
-        let colors: Vec<[f32; 3]> = splat_cloud.splats.iter().map(|s| s.color).collect();
+    /// Render a splat cloud with a dedicated point-sprite shader.
+    ///
+    /// Each splat gets per-splat size (from anisotropic scale), opacity and
+    /// color as vertex attributes, blended with a soft Gaussian falloff.
+    /// This is a point-sprite approximation of 3DGS: it does not project
+    /// oriented ellipses or depth-sort splats. Full sorted 3DGS rendering
+    /// remains a documented limitation.
+    pub fn load_splat_cloud(
+        &mut self,
+        cloud: &img2mesh_core::gaussian_splat::GaussianSplatCloud,
+        display_name: &str,
+    ) -> Result<(), String> {
+        self.clear_current_asset();
 
-        self.load_point_cloud_data(&positions, &colors)
+        let count = cloud.splats.len();
+        let mut positions = Vec::with_capacity(count * 3);
+        let mut scales = Vec::with_capacity(count * 3);
+        let mut colors = Vec::with_capacity(count * 3);
+        let mut opacities = Vec::with_capacity(count);
+        for s in &cloud.splats {
+            positions.push(s.position[0] as f32);
+            positions.push(s.position[1] as f32);
+            positions.push(s.position[2] as f32);
+            scales.extend_from_slice(&s.scale);
+            colors.extend_from_slice(&s.color);
+            opacities.push(s.opacity);
+        }
+
+        let geometry = Self::call_constructor(&self.three, "BufferGeometry")?;
+        let pos_attr = Self::call_constructor_with_args(
+            &self.three,
+            "BufferAttribute",
+            &[
+                Self::float32_array(&positions).into(),
+                JsValue::from_f64(3.0),
+            ],
+        )?;
+        Self::call_method_void(
+            &geometry,
+            "setAttribute",
+            &[JsValue::from_str("position"), pos_attr.into()],
+        )?;
+        let scale_attr = Self::call_constructor_with_args(
+            &self.three,
+            "BufferAttribute",
+            &[Self::float32_array(&scales).into(), JsValue::from_f64(3.0)],
+        )?;
+        Self::call_method_void(
+            &geometry,
+            "setAttribute",
+            &[JsValue::from_str("aScale"), scale_attr.into()],
+        )?;
+        let color_attr = Self::call_constructor_with_args(
+            &self.three,
+            "BufferAttribute",
+            &[Self::float32_array(&colors).into(), JsValue::from_f64(3.0)],
+        )?;
+        Self::call_method_void(
+            &geometry,
+            "setAttribute",
+            &[JsValue::from_str("aColor"), color_attr.into()],
+        )?;
+        let opacity_attr = Self::call_constructor_with_args(
+            &self.three,
+            "BufferAttribute",
+            &[
+                Self::float32_array(&opacities).into(),
+                JsValue::from_f64(1.0),
+            ],
+        )?;
+        Self::call_method_void(
+            &geometry,
+            "setAttribute",
+            &[JsValue::from_str("aOpacity"), opacity_attr.into()],
+        )?;
+
+        // Dedicated splat shader material: per-splat size/opacity/color.
+        let params = Object::new();
+        Reflect::set(
+            &params,
+            &JsValue::from_str("vertexShader"),
+            &JsValue::from_str(SPLAT_VERTEX_SHADER),
+        )
+        .map_err(|e| format!("Failed to set splat vertex shader: {e:?}"))?;
+        Reflect::set(
+            &params,
+            &JsValue::from_str("fragmentShader"),
+            &JsValue::from_str(SPLAT_FRAGMENT_SHADER),
+        )
+        .map_err(|e| format!("Failed to set splat fragment shader: {e:?}"))?;
+        Reflect::set(&params, &JsValue::from_str("transparent"), &JsValue::TRUE)
+            .map_err(|e| format!("Failed to set splat transparency: {e:?}"))?;
+        Reflect::set(&params, &JsValue::from_str("depthWrite"), &JsValue::FALSE)
+            .map_err(|e| format!("Failed to set splat depth write: {e:?}"))?;
+        let material =
+            Self::call_constructor_with_args(&self.three, "ShaderMaterial", &[params.into()])?;
+
+        let points = Self::call_constructor_with_args(
+            &self.three,
+            "Points",
+            &[geometry.into(), material.into()],
+        )?;
+        let _ = Reflect::set(
+            &points,
+            &JsValue::from_str("name"),
+            &JsValue::from_str(display_name),
+        );
+
+        Self::call_method_void(&self.scene, "add", &[points.clone().into()])?;
+        self.current_asset = Some(points);
+        Ok(())
     }
 
     // ---------------------------------------------------------------------

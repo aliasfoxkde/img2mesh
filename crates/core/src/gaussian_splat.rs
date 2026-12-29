@@ -174,84 +174,135 @@ pub fn validate_splat_cloud(cloud: &GaussianSplatCloud) -> GaussianSplatValidati
 }
 
 /// Parse PLY format Gaussian splats.
+///
+/// The parser is header-driven: vertex properties are resolved by name, so
+/// column order does not matter. Recognized properties:
+/// - `x`, `y`, `z` (required position)
+/// - `f_dc_0..2` or `red`/`green`/`blue` (linear RGB color; defaults to gray)
+/// - `opacity` (pre-sigmoid logit, activated with a sigmoid; defaults to 1.0)
+/// - `rot_0..3` (quaternion w, x, y, z; defaults to identity)
+/// - `scale_0..2` (defaults to 1.0)
+///
+/// ASCII PLY is supported. Binary PLY returns an explicit unsupported error.
 pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
-    // Simplified PLY parser for Gaussian splats
-    // In production, this would use a proper PLY parser library
+    // Locate the end of the header.
+    let header_end = data
+        .windows(11)
+        .position(|w| w == b"end_header\n")
+        .map(|p| p + 11)
+        .ok_or_else(|| "PLY header not terminated".to_string())?;
+    let header = std::str::from_utf8(&data[..header_end]).map_err(|_| "PLY header is not UTF-8")?;
 
-    let text = String::from_utf8_lossy(data);
-    let mut splats = Vec::new();
-    let mut in_header = true;
-    let mut current_element = String::new();
+    let mut format = String::new();
+    let mut vertex_count: Option<usize> = None;
+    let mut properties: Vec<String> = Vec::new();
+    let mut in_vertex = false;
 
-    for line in text.lines() {
+    for line in header.lines() {
         let line = line.trim();
-
-        if in_header {
-            if line.starts_with("element ") {
-                current_element = line.split_whitespace().nth(1).unwrap_or("").to_string();
-            } else if line.starts_with("end_header") {
-                in_header = false;
+        if let Some(rest) = line.strip_prefix("format ") {
+            format = rest.trim().to_string();
+        } else if let Some(rest) = line.strip_prefix("element ") {
+            let mut parts = rest.split_whitespace();
+            let name = parts.next().unwrap_or("");
+            in_vertex = name == "vertex";
+            if in_vertex {
+                vertex_count = Some(
+                    parts
+                        .next()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .ok_or_else(|| "PLY vertex count missing".to_string())?,
+                );
             }
-            continue;
-        }
-
-        if current_element == "vertex" {
-            // Parse vertex data
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 14 {
-                // Expected: x y z nx ny nz f_dc_0 f_dc_1 f_dc_2 opacity rot_0 rot_1 rot_2 rot_3 scale_0 scale_1 scale_2
-                let x: f32 = parts[0]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse x: {}", e))?;
-                let y: f32 = parts[1]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse y: {}", e))?;
-                let z: f32 = parts[2]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse z: {}", e))?;
-
-                // Simplified: use DC components as color
-                let r: f32 = parts[6]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse color r: {}", e))?;
-                let g: f32 = parts[7]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse color g: {}", e))?;
-                let b: f32 = parts[8]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse color b: {}", e))?;
-
-                let opacity: f32 = parts[9]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse opacity: {}", e))?;
-
-                let rot_w: f32 = parts[10]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse rotation w: {}", e))?;
-                let rot_x: f32 = parts[11]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse rotation x: {}", e))?;
-                let rot_y: f32 = parts[12]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse rotation y: {}", e))?;
-                let rot_z: f32 = parts[13]
-                    .parse()
-                    .map_err(|e| format!("Failed to parse rotation z: {}", e))?;
-
-                // Simplified: use default scale
-                let scale = [1.0, 1.0, 1.0];
-
-                splats.push(GaussianSplat {
-                    position: [x, y, z],
-                    scale,
-                    rotation: [rot_w, rot_x, rot_y, rot_z],
-                    color: [r, g, b],
-                    opacity: sigmoid(opacity),
-                });
+        } else if let Some(rest) = line.strip_prefix("property ") {
+            if !in_vertex {
+                continue;
+            }
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            // Skip list properties (not valid for splat vertices).
+            if parts.len() >= 4 && parts[1] == "list" {
+                continue;
+            }
+            // Scalar property: "property <type> <name>" -> 3 tokens, or
+            // "property <name>" -> 2 tokens (lenient).
+            if parts.len() == 3 {
+                properties.push(parts[2].to_string());
+            } else if parts.len() == 2 {
+                properties.push(parts[1].to_string());
             }
         }
     }
 
+    let vertex_count = vertex_count.ok_or_else(|| "PLY has no vertex element".to_string())?;
+    if vertex_count == 0 {
+        return Err("PLY contains no vertices".to_string());
+    }
+    if !format.starts_with("ascii") {
+        return Err(format!(
+            "Unsupported PLY splat format '{format}'; only ascii is supported"
+        ));
+    }
+
+    let body = std::str::from_utf8(&data[header_end..]).map_err(|_| "PLY body is not UTF-8")?;
+    // Property indices are relative to the vertex element's own properties.
+    let field = |name: &str| properties.iter().position(|p| p == name);
+
+    let mut splats = Vec::with_capacity(vertex_count);
+    let mut rows = 0usize;
+    for (line_no, line) in body.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let get = |name: &str| -> Option<f32> {
+            let idx = field(name)?;
+            parts.get(idx).and_then(|v| v.parse::<f32>().ok())
+        };
+        let require = |name: &str| -> Result<f32, String> {
+            get(name).ok_or_else(|| format!("line {}: missing or invalid '{name}'", line_no + 1))
+        };
+
+        let x = require("x")?;
+        let y = require("y")?;
+        let z = require("z")?;
+
+        // Color: SH DC components or direct RGB.
+        let color = match (get("f_dc_0"), get("f_dc_1"), get("f_dc_2")) {
+            (Some(r), Some(g), Some(b)) => [r, g, b],
+            _ => match (get("red"), get("green"), get("blue")) {
+                (Some(r), Some(g), Some(b)) => [r, g, b],
+                _ => [0.8, 0.8, 0.8],
+            },
+        };
+
+        let opacity = get("opacity").map(sigmoid).unwrap_or(1.0);
+
+        let rotation = match (get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")) {
+            (Some(w), Some(a), Some(b), Some(c)) => [w, a, b, c],
+            _ => [1.0, 0.0, 0.0, 0.0],
+        };
+
+        let scale = match (get("scale_0"), get("scale_1"), get("scale_2")) {
+            (Some(a), Some(b), Some(c)) => [a, b, c],
+            _ => [1.0, 1.0, 1.0],
+        };
+
+        splats.push(GaussianSplat {
+            position: [x, y, z],
+            scale,
+            rotation,
+            color,
+            opacity,
+        });
+        rows += 1;
+    }
+
+    if rows != vertex_count {
+        return Err(format!(
+            "PLY header declares {vertex_count} vertices but body has {rows}"
+        ));
+    }
     if splats.is_empty() {
         return Err("No splats found in PLY file".to_string());
     }

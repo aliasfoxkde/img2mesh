@@ -7,6 +7,7 @@ use img2mesh_core::{BinaryMask, RuntimeCapabilities, TriangleMesh, extrude_binar
 use js_sys::Array;
 use leptos::prelude::*;
 use pulldown_cmark::{Event as MarkdownEvent, Options, Parser, html};
+use std::cell::Cell;
 use wasm_bindgen::{JsCast, JsValue};
 use web_sys::{Blob, CanvasRenderingContext2d, Event, HtmlCanvasElement, HtmlInputElement, Url};
 
@@ -23,6 +24,28 @@ struct ReliefDownload {
     url: String,
     vertices: usize,
     triangles: usize,
+}
+
+/// Load raw model bytes into the viewer, detecting the artifact family.
+///
+/// Mesh formats (GLB/OBJ/STL) go through the mesh loader; PLY files carrying
+/// `f_dc_0` are Gaussian splats, other PLY/XYZ files are point clouds.
+fn load_model_bytes(
+    viewer: &mut viewer_adapter::ThreeJsViewer,
+    data: &[u8],
+    name: &str,
+) -> Result<(), String> {
+    if img2mesh_core::artifact_io::detect_mesh_format(data).is_some() {
+        return viewer.load_mesh_bytes(data, name);
+    }
+    if data.starts_with(b"ply") {
+        let head = &data[..data.len().min(4096)];
+        if String::from_utf8_lossy(head).contains("f_dc_0") {
+            return viewer.load_splat_bytes(data, name);
+        }
+        return viewer.load_point_cloud_bytes(data, name);
+    }
+    viewer.load_point_cloud_bytes(data, name)
 }
 
 fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), String> {
@@ -328,6 +351,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         signal(None::<img2mesh_core::reconstruction::DensePointCloud>);
     let (reconstruction_mesh, set_reconstruction_mesh) =
         signal(None::<img2mesh_core::reconstruction::MeshGenerationResult>);
+    let (current_project_id, set_current_project_id) = signal(None::<String>);
+    let (decoded_names, set_decoded_names) = signal(Vec::<String>::new());
+    let (reconstruction_running, set_reconstruction_running) = signal(false);
+    // Cancellation is checked cooperatively between pipeline stages.
+    // Models imported before the viewer initializes are queued here.
+    thread_local! {
+        static PENDING_MODELS: std::cell::RefCell<Vec<(String, Vec<u8>)>> =
+            std::cell::RefCell::new(Vec::new());
+        static CANCEL_FLAG: Cell<bool> = const { Cell::new(false) };
+    }
 
     let on_captures_changed = move |event: Event| {
         let Some(input) = event
@@ -345,23 +378,28 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             .collect::<Vec<_>>();
         set_capture_names.set(names);
 
-        // Decode images asynchronously
+        // Decode images asynchronously, keeping file names aligned with results.
         let files_clone = files;
         wasm_bindgen_futures::spawn_local(async move {
             let mut decoded = Vec::new();
+            let mut decoded_names = Vec::new();
             let mut errors = Vec::new();
 
             for i in 0..files_clone.length() {
                 if let Some(file) = files_clone.item(i) {
+                    let name = file.name();
                     match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
                         Ok(array_buffer) => {
                             let bytes = js_sys::Uint8Array::new(&array_buffer).to_vec();
                             match decode_image(&bytes) {
-                                Ok(decoded_img) => decoded.push(decoded_img),
-                                Err(e) => errors.push(format!("{}: {}", file.name(), e)),
+                                Ok(decoded_img) => {
+                                    decoded.push(decoded_img);
+                                    decoded_names.push(name);
+                                }
+                                Err(e) => errors.push(format!("{name}: {e}")),
                             }
                         }
-                        Err(e) => errors.push(format!("{}: failed to read file", file.name())),
+                        Err(_) => errors.push(format!("{name}: failed to read file")),
                     }
                 }
             }
@@ -369,7 +407,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             if !decoded.is_empty() {
                 let count = decoded.len();
                 set_decoded_images.set(decoded);
-                set_image_decode_status.set(format!("Decoded {} images", count));
+                set_decoded_names.set(decoded_names);
+                set_image_decode_status.set(format!("Decoded {count} images"));
             }
             if !errors.is_empty() {
                 set_image_decode_status.set(format!("Decode errors: {}", errors.join(", ")));
@@ -391,6 +430,55 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             .map(|file| file.name())
             .collect::<Vec<_>>();
         set_model_names.set(names);
+
+        // Read each file and load it into the viewer, or queue it until the
+        // viewer initializes.
+        let files_clone = files;
+        wasm_bindgen_futures::spawn_local(async move {
+            let mut loaded = 0usize;
+            let mut queued = 0usize;
+            let mut errors = Vec::new();
+            for i in 0..files_clone.length() {
+                let Some(file) = files_clone.item(i) else {
+                    continue;
+                };
+                let name = file.name();
+                let bytes = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                    Ok(buffer) => js_sys::Uint8Array::new(&buffer).to_vec(),
+                    Err(_) => {
+                        errors.push(format!("{name}: failed to read file"));
+                        continue;
+                    }
+                };
+                let mut handled = false;
+                VIEWER_HANDLE.with(|h| {
+                    if let Some(viewer) = h.borrow_mut().as_mut() {
+                        match load_model_bytes(viewer, &bytes, &name) {
+                            Ok(()) => {
+                                loaded += 1;
+                                handled = true;
+                            }
+                            Err(e) => {
+                                errors.push(format!("{name}: {e}"));
+                                handled = true;
+                            }
+                        }
+                    }
+                });
+                if !handled {
+                    PENDING_MODELS.with(|p| p.borrow_mut().push((name.clone(), bytes)));
+                    queued += 1;
+                }
+            }
+            let mut status = format!("Loaded {loaded} model file(s)");
+            if queued > 0 {
+                status.push_str(&format!("; {queued} queued until the viewer initializes"));
+            }
+            if !errors.is_empty() {
+                status.push_str(&format!("; errors: {}", errors.join(", ")));
+            }
+            set_viewer_status.set(status);
+        });
     };
     let on_generate_relief = move |_| {
         set_relief_status.set(Some("Validating mask and generating mesh locally…".into()));
@@ -475,8 +563,12 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let on_save_project = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
             let name = project_name.get();
-            let project_id = format!("project-{}", js_sys::Date::now() as i64);
+            // Reuse the current project ID so repeated saves update one project.
+            let project_id = current_project_id
+                .get()
+                .unwrap_or_else(|| format!("project-{}", js_sys::Date::now() as i64));
             let decoded = decoded_images.get();
+            let names = decoded_names.get();
             let manifest = img2mesh_core::ProjectManifest {
                 schema_version: 1,
                 project_id: project_id.clone(),
@@ -487,16 +579,11 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     .iter()
                     .enumerate()
                     .map(|(i, img)| img2mesh_core::CaptureAsset {
-                        id: format!("capture-{}-{}", js_sys::Date::now() as i64, i),
-                        file_name: format!(
-                            "image_{}.{}",
-                            i,
-                            match img.format {
-                                img2mesh_core::image_decode::ImageFormatKind::Jpeg => "jpg",
-                                img2mesh_core::image_decode::ImageFormatKind::Png => "png",
-                                img2mesh_core::image_decode::ImageFormatKind::WebP => "webp",
-                            }
-                        ),
+                        id: format!("capture-{}", img.content_hash),
+                        file_name: names
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| format!("image_{i}")),
                         media_type: match img.format {
                             img2mesh_core::image_decode::ImageFormatKind::Jpeg => "image/jpeg",
                             img2mesh_core::image_decode::ImageFormatKind::Png => "image/png",
@@ -509,8 +596,21 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     .collect(),
                 artifacts: vec![],
             };
-            match persistence::save_project(&manifest, &[]).await {
+            // Store the original capture bytes alongside the manifest.
+            let files: Vec<(String, Vec<u8>)> = decoded
+                .iter()
+                .enumerate()
+                .map(|(i, img)| {
+                    let file_name = names
+                        .get(i)
+                        .cloned()
+                        .unwrap_or_else(|| format!("image_{i}"));
+                    (file_name, img.original_bytes.clone())
+                })
+                .collect();
+            match persistence::save_project(&manifest, &files).await {
                 Ok(()) => {
+                    set_current_project_id.set(Some(project_id.clone()));
                     set_project_status.set(format!("Saved: {name}"));
                     match persistence::list_projects().await {
                         Ok(projects) => set_saved_projects.set(projects),
@@ -529,25 +629,75 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    let on_reopen_project = move |project_id: String| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match persistence::load_project(&project_id).await {
+                Ok(loaded) => {
+                    set_current_project_id.set(Some(project_id.clone()));
+                    set_project_name.set(loaded.manifest.name.clone());
+                    let mut decoded = Vec::new();
+                    let mut names = Vec::new();
+                    for (file_name, bytes) in &loaded.files {
+                        match decode_image(bytes) {
+                            Ok(img) => {
+                                decoded.push(img);
+                                names.push(file_name.clone());
+                            }
+                            Err(e) => set_project_status.set(format!(
+                                "Reopened {project_id}: {file_name} could not be decoded ({e})"
+                            )),
+                        }
+                    }
+                    set_decoded_images.set(decoded);
+                    set_decoded_names.set(names);
+                    set_project_status.set(format!("Reopened: {}", loaded.manifest.name));
+                }
+                Err(e) => set_project_status.set(format!("Reopen failed: {e}")),
+            }
+        });
+    };
+    let on_delete_project = move |project_id: String| {
+        wasm_bindgen_futures::spawn_local(async move {
+            match persistence::delete_project(&project_id).await {
+                Ok(()) => {
+                    let _ = asset_storage::delete_project_assets(&project_id).await;
+                    if current_project_id.get().as_deref() == Some(project_id.as_str()) {
+                        set_current_project_id.set(None);
+                    }
+                    set_project_status.set(format!("Deleted project {project_id}"));
+                    match persistence::list_projects().await {
+                        Ok(projects) => set_saved_projects.set(projects),
+                        Err(_) => {}
+                    }
+                }
+                Err(e) => set_project_status.set(format!("Delete failed: {e}")),
+            }
+        });
+    };
     let on_save_assets = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
-            let project_id = format!("project-{}", js_sys::Date::now() as i64);
-            let names = capture_names.get();
-            if names.is_empty() {
-                set_asset_status.set("No capture files selected".into());
+            let project_id = match current_project_id.get() {
+                Some(id) => id,
+                None => {
+                    set_asset_status.set("Save the project first to get a project ID".into());
+                    return;
+                }
+            };
+            let decoded = decoded_images.get();
+            if decoded.is_empty() {
+                set_asset_status.set("No decoded capture images to store".into());
                 return;
             }
             let mut saved = 0;
-            for name in &names {
-                set_asset_status.set(format!("Storing {name}…"));
-                let bytes = vec![0u8; 1024];
-                match asset_storage::write_asset(&project_id, &bytes).await {
+            for img in &decoded {
+                match asset_storage::write_asset(&project_id, &img.original_bytes).await {
                     Ok(hash) => {
                         saved += 1;
-                        set_asset_status.set(format!("Stored {name} as {hash}"));
+                        set_asset_status.set(format!("Stored capture as {hash}"));
                     }
                     Err(e) => {
-                        set_asset_status.set(format!("Failed to store {name}: {e}"));
+                        set_asset_status.set(format!("Failed to store capture: {e}"));
+                        return;
                     }
                 }
             }
@@ -584,8 +734,28 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     Ok(viewer) => {
                         VIEWER_HANDLE.with(|h| *h.borrow_mut() = Some(viewer));
                         set_viewer_initialized.set(true);
-                        set_viewer_status
-                            .set("Viewer initialized. Load a mesh to begin.".to_string());
+                        // Drain models imported before initialization.
+                        let pending = PENDING_MODELS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+                        let mut loaded = 0usize;
+                        let mut errors = Vec::new();
+                        VIEWER_HANDLE.with(|h| {
+                            if let Some(viewer) = h.borrow_mut().as_mut() {
+                                for (name, bytes) in &pending {
+                                    match load_model_bytes(viewer, bytes, name) {
+                                        Ok(()) => loaded += 1,
+                                        Err(e) => errors.push(format!("{name}: {e}")),
+                                    }
+                                }
+                            }
+                        });
+                        let mut status = "Viewer initialized.".to_string();
+                        if loaded > 0 {
+                            status.push_str(&format!(" Loaded {loaded} queued model(s)."));
+                        }
+                        if !errors.is_empty() {
+                            status.push_str(&format!(" Errors: {}.", errors.join(", ")));
+                        }
+                        set_viewer_status.set(status);
                     }
                     Err(e) => {
                         set_viewer_status.set(format!("Viewer initialization failed: {e}"));
@@ -593,6 +763,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 }
             });
         }
+    };
+    let on_cancel_reconstruction = move |_| {
+        CANCEL_FLAG.with(|f| f.set(true));
+        set_reconstruction_status.set("Cancelling reconstruction…".to_string());
     };
     let on_reset_camera = move |_| {
         VIEWER_HANDLE.with(|h| {
@@ -613,14 +787,24 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
 
     // Run full reconstruction pipeline
     let on_run_reconstruction = move |_| {
+        CANCEL_FLAG.with(|f| f.set(false));
+        set_reconstruction_running.set(true);
         wasm_bindgen_futures::spawn_local(async move {
             set_reconstruction_status.set("Running reconstruction pipeline…".to_string());
+
+            // Cooperative cancellation between stages.
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
 
             // Get decoded images
             let decoded = decoded_images.get();
             if decoded.is_empty() {
                 set_reconstruction_status
                     .set("No images decoded. Please select images first.".to_string());
+                set_reconstruction_running.set(false);
                 return;
             }
 
@@ -633,12 +817,18 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                     Err(e) => {
                         set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
             }
 
             // Step 1: Capture QA
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Running capture QA…".to_string());
             let qa_settings = img2mesh_core::reconstruction::CaptureQaSettings::default();
             match img2mesh_core::capture_qa::analyze_captures(&images, &qa_settings) {
@@ -652,11 +842,17 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 }
                 Err(e) => {
                     set_reconstruction_status.set(format!("Capture QA failed: {}", e));
+                    set_reconstruction_running.set(false);
                     return;
                 }
             }
 
             // Step 2: Feature extraction
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Extracting features…".to_string());
             let feature_settings =
                 img2mesh_core::reconstruction::FeatureExtractionSettings::default();
@@ -666,12 +862,18 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     Ok(feature_result) => features.push(feature_result),
                     Err(e) => {
                         set_reconstruction_status.set(format!("Feature extraction failed: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
             }
 
             // Step 3: Feature matching
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Matching features…".to_string());
             let mut matches = Vec::new();
             for i in 0..features.len() {
@@ -681,6 +883,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         Err(e) => {
                             set_reconstruction_status
                                 .set(format!("Feature matching failed: {}", e));
+                            set_reconstruction_running.set(false);
                             return;
                         }
                     }
@@ -688,6 +891,11 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
 
             // Step 4: SfM
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Running SfM…".to_string());
             let sfm_settings = img2mesh_core::reconstruction::SfMSettings::default();
             match img2mesh_core::sfm::run_sfm(&features, &matches, &sfm_settings) {
@@ -701,11 +909,17 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 }
                 Err(e) => {
                     set_reconstruction_status.set(format!("SfM failed: {}", e));
+                    set_reconstruction_running.set(false);
                     return;
                 }
             }
 
             // Step 5: Dense reconstruction
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Running dense reconstruction…".to_string());
             let dense_settings =
                 img2mesh_core::reconstruction::DenseReconstructionSettings::default();
@@ -719,6 +933,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     Ok(depth_map) => depth_maps.push(depth_map),
                     Err(e) => {
                         set_reconstruction_status.set(format!("Depth estimation failed: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
@@ -738,11 +953,17 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 }
                 Err(e) => {
                     set_reconstruction_status.set(format!("Dense reconstruction failed: {}", e));
+                    set_reconstruction_running.set(false);
                     return;
                 }
             }
 
             // Step 6: Mesh generation
+            if CANCEL_FLAG.with(|f| f.get()) {
+                set_reconstruction_status.set("Reconstruction cancelled.".to_string());
+                set_reconstruction_running.set(false);
+                return;
+            }
             set_reconstruction_status.set("Generating mesh…".to_string());
             let mesh_settings =
                 img2mesh_core::reconstruction::SurfaceReconstructionSettings::default();
@@ -759,11 +980,13 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                     Err(e) => {
                         set_reconstruction_status.set(format!("Mesh generation failed: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
             }
 
+            set_reconstruction_running.set(false);
             set_reconstruction_status.set("Reconstruction pipeline complete!".to_string());
         });
     };
@@ -884,85 +1107,32 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
 
     // Load fixture assets into viewer
     let on_load_fixture = move |fixture_name: &'static str| {
+        // Embed fixture data at compile time
+        let fixture_data: &[u8] = match fixture_name {
+            "tetrahedron.glb" => include_bytes!("../../../examples/fixtures/tetrahedron.glb"),
+            "point-grid.ply" => include_bytes!("../../../examples/fixtures/point-grid.ply"),
+            "splat-cluster.ply" => include_bytes!("../../../examples/fixtures/splat-cluster.ply"),
+            _ => {
+                set_viewer_status.set(format!("Unknown fixture: {fixture_name}"));
+                return;
+            }
+        };
+
         VIEWER_HANDLE.with(|h| {
             if let Some(viewer) = h.borrow_mut().as_mut() {
                 set_viewer_status.set(format!("Loading fixture: {fixture_name}…"));
-
-                // Embed fixture data at compile time
-                let fixture_data: &[u8] = match fixture_name {
-                    "tetrahedron.glb" => {
-                        include_bytes!("../../../examples/fixtures/tetrahedron.glb")
-                    }
-                    "point-grid.ply" => include_bytes!("../../../examples/fixtures/point-grid.ply"),
-                    "splat-cluster.ply" => {
-                        include_bytes!("../../../examples/fixtures/splat-cluster.ply")
-                    }
-                    _ => {
-                        set_viewer_status.set(format!("Unknown fixture: {fixture_name}"));
-                        return;
-                    }
-                };
-
-                // Detect format and load appropriately
-                let format = img2mesh_core::artifact_io::detect_mesh_format(fixture_data);
-                match format {
-                    Some(img2mesh_core::artifact_io::MeshFormat::Glb)
-                    | Some(img2mesh_core::artifact_io::MeshFormat::Obj)
-                    | Some(img2mesh_core::artifact_io::MeshFormat::Stl) => {
-                        let handle = img2mesh_core::viewer::ViewerAssetHandle {
-                            asset_id: fixture_name.to_string(),
-                            kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
-                            source: String::from_utf8_lossy(fixture_data).to_string(),
-                            display_name: Some(fixture_name.to_string()),
-                        };
-                        match viewer.load_mesh(&handle) {
-                            Ok(()) => set_viewer_status
-                                .set(format!("Loaded mesh fixture: {fixture_name}")),
-                            Err(e) => set_viewer_status.set(format!("Failed to load mesh: {e}")),
-                        }
-                    }
-                    _ => {
-                        // Try point cloud or splat
-                        if fixture_name.ends_with(".ply") {
-                            // Check if it's a splat file (has f_dc_ properties)
-                            let text = String::from_utf8_lossy(fixture_data);
-                            if text.contains("f_dc_0") {
-                                let handle = img2mesh_core::viewer::ViewerAssetHandle {
-                                    asset_id: fixture_name.to_string(),
-                                    kind: img2mesh_core::viewer::ViewerAssetKind::GaussianSplat,
-                                    source: String::from_utf8_lossy(fixture_data).to_string(),
-                                    display_name: Some(fixture_name.to_string()),
-                                };
-                                match viewer.load_splat(&handle) {
-                                    Ok(()) => set_viewer_status
-                                        .set(format!("Loaded splat fixture: {fixture_name}")),
-                                    Err(e) => {
-                                        set_viewer_status.set(format!("Failed to load splats: {e}"))
-                                    }
-                                }
-                            } else {
-                                let handle = img2mesh_core::viewer::ViewerAssetHandle {
-                                    asset_id: fixture_name.to_string(),
-                                    kind: img2mesh_core::viewer::ViewerAssetKind::PointCloud,
-                                    source: String::from_utf8_lossy(fixture_data).to_string(),
-                                    display_name: Some(fixture_name.to_string()),
-                                };
-                                match viewer.load_point_cloud(&handle) {
-                                    Ok(()) => set_viewer_status
-                                        .set(format!("Loaded point cloud fixture: {fixture_name}")),
-                                    Err(e) => set_viewer_status
-                                        .set(format!("Failed to load point cloud: {e}")),
-                                }
-                            }
-                        } else {
-                            set_viewer_status
-                                .set(format!("Unsupported fixture format: {fixture_name}"));
-                        }
-                    }
+                match load_model_bytes(viewer, fixture_data, fixture_name) {
+                    Ok(()) => set_viewer_status.set(format!("Loaded fixture: {fixture_name}")),
+                    Err(e) => set_viewer_status.set(format!("Failed to load fixture: {e}")),
                 }
             } else {
-                set_viewer_status
-                    .set("Viewer not initialized. Click 'Initialize viewer' first.".to_string());
+                PENDING_MODELS.with(|p| {
+                    p.borrow_mut()
+                        .push((fixture_name.to_string(), fixture_data.to_vec()))
+                });
+                set_viewer_status.set(format!(
+                    "Viewer not initialized. Queued fixture {fixture_name}; click 'Initialize viewer'."
+                ));
             }
         });
     };
@@ -1114,13 +1284,25 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="panel-heading"><span>"PROJECT ACTIONS"</span></div>
                     <button class="button button-secondary" on:click=on_save_project>"Save project"</button>
                     <button class="button button-secondary" on:click=on_load_projects>"Refresh saved projects"</button>
-                    <div class="project-status">{move || project_status.get()}</div>
+                    <div class="project-status" aria-live="polite">{move || project_status.get()}</div>
                     {move || {
                         let projects = saved_projects.get();
                         if projects.is_empty() {
                             view! { <div class="empty-list"><p>"No saved projects yet."</p></div> }.into_any()
                         } else {
-                            view! { <ul class="file-list">{projects.into_iter().map(|p| view! { <li><span class="file-type">"PRJ"</span><span>{p.name}</span></li> }).collect_view()}</ul> }.into_any()
+                            view! { <ul class="file-list">{projects.into_iter().map(|p| {
+                                let project_id = p.project_id.clone();
+                                let reopen_id = project_id.clone();
+                                let delete_id = project_id.clone();
+                                view! {
+                                    <li>
+                                        <span class="file-type">"PRJ"</span>
+                                        <span>{p.name}</span>
+                                        <button class="button button-secondary" on:click=move |_| on_reopen_project(reopen_id.clone())>"Open"</button>
+                                        <button class="button button-secondary" on:click=move |_| on_delete_project(delete_id.clone())>"Delete"</button>
+                                    </li>
+                                }
+                            }).collect_view()}</ul> }.into_any()
                         }
                     }}
                     <div class="sidebar-divider"></div>
@@ -1156,6 +1338,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <label class="button button-primary" for="capture-input">"Choose images"</label>
                                     <input id="capture-input" class="visually-hidden" type="file" accept="image/*" multiple on:change=on_captures_changed />
                                     <div class="drop-hint">"JPG · PNG · WEBP · TIFF (decoder support is planned)"</div>
+                                    <div class="project-status" aria-live="polite">{move || image_decode_status.get()}</div>
                                 </div>
                                 <div class="asset-list">
                                     <div class="asset-list-heading"><b>"Capture set"</b><span>{move || format!("{} selected", capture_names.get().len())}</span></div>
@@ -1188,7 +1371,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <p>"Run the full reconstruction pipeline: capture QA, feature extraction, SfM, dense reconstruction and mesh generation. All processing runs locally in your browser."</p>
                                 </div>
                                 <div class="reconstruction-controls">
-                                    <button class="button button-primary" on:click=on_run_reconstruction.clone()>
+                                    <button class="button button-primary" disabled=move || reconstruction_running.get() on:click=on_run_reconstruction.clone()>
                                         "Run Reconstruction"
                                     </button>
                                     <button class="button button-secondary" on:click=on_run_capture_qa.clone()>
@@ -1197,8 +1380,11 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <button class="button button-secondary" on:click=on_run_sfm.clone()>
                                         "SfM Only"
                                     </button>
+                                    <button class="button button-secondary" on:click=on_cancel_reconstruction.clone()>
+                                        "Cancel"
+                                    </button>
                                 </div>
-                                <div class="reconstruction-status">
+                                <div class="reconstruction-status" aria-live="polite">
                                     <span>{move || reconstruction_status.get()}</span>
                                 </div>
                                 <div class="reconstruction-results">
@@ -1245,7 +1431,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 <div class="viewer-canvas-container">
                                     <canvas id="viewer-canvas" width="960" height="640" aria-label="3D viewer canvas"></canvas>
                                 </div>
-                                <div class="viewer-status">
+                                <div class="viewer-status" aria-live="polite">
                                     <span>{move || viewer_status.get()}</span>
                                 </div>
                                 <div class="viewer-settings">

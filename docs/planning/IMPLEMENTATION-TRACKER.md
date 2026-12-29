@@ -25,13 +25,13 @@ Last updated: 2026-12-28
 | HTTP API | Implemented | Loopback health/capability, `POST /api/v1/relief`, `POST /api/v1/splats/validate` (PLY body) and `POST /api/v1/crs/validate` endpoints |
 | MCP | Implemented | `capabilities`, `validate_project_manifest`, `extrude_mask` and `validate_crs` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, and WASM relief-to-OBJ with bounded Canvas2D preview/yaw |
-| Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations, Studio UI integration with save/load buttons and project status display |
+| Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations; Studio saves original capture bytes with the manifest under a stable project ID, supports reopening (manifest + assets) and deleting saved projects |
 | OPFS asset storage | Implemented | Content-hash-keyed asset storage in OPFS with write/read/delete/list operations, quota inspection, Studio UI integration with store/inspect buttons and storage status display |
 | Image decode and metadata | Implemented | Safe JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens, focal length, exposure, GPS, orientation) and provenance tracking |
-| 3D viewer | Implemented | Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display |
+| 3D viewer | Implemented | Three.js viewer adapter with byte-based mesh/point-cloud/splat loaders, content-based format detection, dedicated splat point-sprite renderer (documented approximation of 3DGS), pending-model queue drained on init; viewer UI in Studio with canvas, controls and status display |
 | Mesh import/export | Implemented | `artifact_io`: OBJ (mixed face formats, negative indices, polygon fan triangulation) and STL (ASCII + binary) import; OBJ/binary-STL export; CLI `export-artifact`; 11 unit tests incl. round trips. GLB/glTF, OBJ/MTL materials planned |
 | Point-cloud import/export | Implemented | `artifact_io`: PLY (ASCII + binary little-endian) and XYZ import; ASCII PLY export with colors/normals; CLI `export-artifact`. PCD, LAS/LAZ with geospatial validation planned |
-| Gaussian-splat import/export | Contract types implemented | GaussianSplat/GaussianSplatCloud types, PLY parser with validation (NaN/Inf checks, quaternion normalization, bounding box); SOG/SPZ/SPLAT/KSPLAT formats planned |
+| Gaussian-splat import/export | Implemented (ASCII PLY) | Header-driven PLY parser (property-name resolution, `f_dc_*`/RGB, sigmoid opacity, rotation, anisotropic scale) with validation (NaN/Inf checks, quaternion normalization, bounding box); binary PLY explicitly unsupported; SOG/SPZ/SPLAT/KSPLAT formats planned |
 | Sparse SfM | Planned | Benchmark COLMAP/native/browser options and small browser fixture |
 | Dense MVS | Planned | Depth estimation, filtering, fusion and point cloud |
 | Mesh reconstruction | Planned | Poisson/ball pivoting/alpha-shape comparison and cleanup |
@@ -55,12 +55,12 @@ Last updated: 2026-12-28
 
 ## Next milestone
 
-Complete Phase 1: make CI green, persist/reopen a project, decode and retain selected image assets, implement a typed browser viewer bridge, then render one GLB mesh, one PLY point cloud and one Gaussian-splat fixture through independent adapters.
+Phase 1 browser slice is complete: projects persist and reopen with original capture bytes, image decode and metadata retention work, and the viewer renders GLB mesh, PLY point cloud and Gaussian-splat fixtures through byte-based loaders with a dedicated splat renderer. Next: run the full CI gate on the pushed branch, then begin the model-packaging architecture phase (model package manifest, checksum verification, license metadata, component-aware registry).
 
 
 ### Latest validation
 
-Working tree (GLB parser, fixtures, viewer wiring, amended handoff phases, license attribution) passed local validation: `cargo fmt --all -- --check`, `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (77 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; pre-existing web-crate warnings only), and `cargo build -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (native binaries built). GLB parser tests verify tetrahedron mesh parsing, magic detection, bad magic rejection and truncated file handling. Fixture files validated: tetrahedron.glb (1128 bytes), point-grid.ply (794 bytes), splat-cluster.ply (1322 bytes). Workspace-wide validation requires the managed host queue.
+Working tree (header-driven splat PLY parser, byte-based viewer loaders, dedicated splat renderer, real-byte project save/reopen/delete, pending-model queue, cooperative reconstruction cancellation) passed local validation: `cargo fmt --all -- --check` (clean), `cargo test -p img2mesh-core -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (77 tests, 0 failures), `cargo clippy` on the same crates `--all-targets -- -D warnings` (clean), `cargo check -p img2mesh-web --target wasm32-unknown-unknown` (compiles; remaining warnings are dead-code notices for viewer methods not yet wired into the UI), and `cargo build -p img2mesh-cli -p img2mesh-server -p img2mesh-mcp` (native binaries built). Splat parser tests cover header-driven property resolution, column reordering, `f_dc_*` vs RGB color, sigmoid opacity, quaternion/scale parsing, NaN/Inf rejection and binary-PLY rejection.
 
 
 ## Deterministic relief implementation

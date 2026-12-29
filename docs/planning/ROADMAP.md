@@ -21,9 +21,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 - Build project create/save/reopen/migrate and asset storage (IndexedDB/OPFS).
   - **Progress:** IndexedDB persistence implemented with save/list/load/delete operations and Studio UI integration. OPFS asset storage implemented with content-hash-keyed write/read/delete/list operations, quota inspection and Studio UI integration.
 - Decode selected images, preserve raw EXIF/XMP and normalize capture metadata. **Completed:** JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens, focal length, exposure, GPS, orientation) and provenance tracking.
-- Implement a typed browser viewer adapter and prove GLB mesh + PLY point-cloud rendering. **Completed:** Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display.
-- Implement a dedicated Gaussian-splat loader/renderer proof; test SOG/SPZ/PLY format options.
-- Complete responsive landing/docs/studio, accessibility, errors, cancellation and resource indicators.
+- Implement a typed browser viewer adapter and prove GLB mesh + PLY point-cloud rendering. **Completed:** Three.js viewer adapter with byte-based mesh/point-cloud loaders, content-based format detection and pending-model queue; viewer UI in Studio with canvas, controls and status display.
+- Implement a dedicated Gaussian-splat loader/renderer proof; test SOG/SPZ/PLY format options. **In progress:** header-driven ASCII PLY parser (property-name resolution, `f_dc_*`/RGB, sigmoid opacity, rotation, anisotropic scale) and a dedicated point-sprite splat renderer with per-splat size/opacity/color are implemented; binary PLY, SOG/SPZ/SPLAT/KSPLAT and oriented-ellipse projection remain planned.
+- Complete responsive landing/docs/studio, accessibility, errors, cancellation and resource indicators. **In progress:** projects save original capture bytes under a stable ID with reopen/delete; reconstruction has cooperative cancellation and a Cancel button; status regions use `aria-live="polite"`. Responsive layout and resource indicators remain.
 
 **Exit:** browser creates, persists and reopens a project, reads capture media locally and renders one fixture of each output representation on documented browser/device classes.
 

@@ -23,3 +23,9 @@ This project has not shipped an application release.
 - Wire browser viewer: fixture loading buttons (GLB mesh, PLY cloud, splat PLY), reconstruction-to-viewer loading, settings controls (background color, grid, axes) with apply button.
 - Record amended handoff phases in roadmap and tracker: TRELLIS.2 1024-only strategy, GGUF quantization evaluation, component-aware model registry, backend-neutral inference interface, reproducible benchmark + documentation.
 - Add license attribution requirements to AI-MODEL-RUNTIME architecture: per-asset license records, redistribution terms, commercial use statements, quantization derivative works.
+- Rewrite the Gaussian splat PLY parser to be header-driven: vertex properties resolve by name (column order independent), `f_dc_*`/RGB color, sigmoid opacity, rotation quaternion and anisotropic scale are parsed; binary PLY returns an explicit unsupported error.
+- Add byte-based viewer loaders (`load_mesh_bytes`, `load_point_cloud_bytes`, `load_splat_bytes`) with content-based format detection; fixtures and model imports now load real bytes instead of lossy string conversion.
+- Add a dedicated Gaussian splat renderer: per-splat size (anisotropic scale), opacity and color vertex attributes with a soft Gaussian-falloff point-sprite shader. Documented as a point-sprite approximation of 3DGS (no oriented-ellipse projection or depth sorting).
+- Studio project actions now save original capture bytes with the manifest, reuse a stable project ID across saves, and support reopening and deleting saved projects (manifest plus OPFS assets).
+- Model imports and fixtures load into the viewer immediately; assets imported before viewer initialization are queued and drained on init.
+- Reconstruction pipeline gains cooperative cancellation between stages with a Cancel button; status regions use `aria-live="polite"`.
