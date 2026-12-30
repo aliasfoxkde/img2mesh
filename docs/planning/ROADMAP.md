@@ -34,8 +34,6 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Completed:** JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens focal length, exposure, GPS, orientation) and provenance tracking.
 
-**Completed:** Three.js viewer adapter with mesh and point cloud loading; viewer UI in Studio with canvas, controls and status display.
-
 **Completed:** Reconstruction pipeline contract types and implementation modules: capture QA (duplicate detection, blur detection, exposure analysis, camera grouping, overlap estimation, GPS validity), sparse SfM (feature extraction, feature matching, geometric verification, camera pose estimation, sparse landmark triangulation), dense reconstruction (depth estimation, depth filtering, point cloud fusion, normal estimation) and mesh generation (Poisson, ball pivoting, alpha shapes with quality metrics). Studio UI integration with reconstruction controls and status display.
 
 **Next:** Complete responsive layout/docs/accessibility, errors, cancellation and resource indicators.
@@ -58,6 +56,8 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 - Benchmark a small native/browser envelope against COLMAP reference fixtures.
 
 **Exit:** reproducible sparse scene/camera recovery with measurable reprojection error, pose error, completeness and memory limits.
+
+**Completed:** Sparse SfM geometry rewritten with genuine algorithms: FAST-12 corner detection with ORB-style 128-bit binary descriptors, Hamming-distance matching with ratio test, Hartley-normalized 8-point RANSAC geometric verification (Sampson thresholding, least-squares refinement), two-view relative pose (5-parameter polar translation, multi-start Levenberg–Marquardt), DLT triangulation with depth/sign verification, incremental registration with reprojection-error gating and rollback, and Gauss–Newton bundle adjustment (`sfm_geometry` module). End-to-end synthetic scene test registers 3/3 cameras into a single component; 14 SfM-related core tests pass. COLMAP reference benchmarking remains planned.
 
 ## Phase 4 — Dense reconstruction and point clouds
 

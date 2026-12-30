@@ -1,6 +1,7 @@
 /target/
 **/*.rs.bk
 /dist/
+crates/web/dist/
 /trunk/
 **/pkg/
 **/node_modules/

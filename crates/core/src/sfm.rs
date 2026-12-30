@@ -1,7 +1,7 @@
 //! Sparse Structure-from-Motion (SfM) module.
 //!
 //! This module implements the core SfM pipeline:
-//! - Feature extraction (Harris corners with patch descriptors)
+//! - Feature extraction (FAST-12 corners with ORB-style binary descriptors)
 //! - Feature matching (descriptor nearest-neighbour with ratio test)
 //! - Geometric verification (epipolar constraint)
 //! - Camera pose estimation (two-view bootstrap + PnP registration)
@@ -514,7 +514,7 @@ fn compute_components(registered: &[String], observations: &[BaObservation]) -> 
     components
 }
 
-/// Extract Harris corner features with patch descriptors from an image.
+/// Extract FAST-12 corner features with ORB-style binary descriptors from an image.
 pub fn extract_features(
     image_id: &str,
     image: &image::DynamicImage,
