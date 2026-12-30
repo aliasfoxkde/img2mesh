@@ -248,6 +248,8 @@ impl ThreeJsViewer {
         };
 
         viewer.setup_controls();
+        // Start the continuous render loop so the scene is actually drawn.
+        viewer.start_render_loop()?;
         Ok(viewer)
     }
 
@@ -553,22 +555,6 @@ impl ThreeJsViewer {
         Ok(())
     }
 
-    /// Load a point cloud asset from an asset handle (PLY text source).
-    pub fn load_point_cloud(&mut self, handle: &ViewerAssetHandle) -> Result<(), String> {
-        if handle.kind != ViewerAssetKind::PointCloud {
-            return Err(format!("Expected point cloud asset, got {:?}", handle.kind));
-        }
-
-        // Parse the PLY data using the core parser.
-        let cloud = img2mesh_core::artifact_io::parse_point_cloud(
-            handle.source.as_bytes(),
-            img2mesh_core::artifact_io::PointCloudFormat::Ply,
-        )
-        .map_err(|e| format!("Failed to parse point cloud: {e}"))?;
-
-        self.load_point_cloud_data(&cloud.positions, &cloud.colors)
-    }
-
     /// Load a point cloud from raw bytes, detecting PLY vs XYZ from the content.
     pub fn load_point_cloud_bytes(
         &mut self,
@@ -642,18 +628,6 @@ impl ThreeJsViewer {
         Self::call_method_void(&self.scene, "add", &[points.clone().into()])?;
         self.current_asset = Some(points);
         Ok(())
-    }
-
-    /// Load a Gaussian splat asset from an asset handle.
-    pub fn load_splat(&mut self, handle: &ViewerAssetHandle) -> Result<(), String> {
-        if handle.kind != ViewerAssetKind::GaussianSplat {
-            return Err(format!("Expected splat asset, got {:?}", handle.kind));
-        }
-        let name = handle
-            .display_name
-            .as_deref()
-            .unwrap_or(handle.asset_id.as_str());
-        self.load_splat_bytes(handle.source.as_bytes(), name)
     }
 
     /// Load Gaussian splats from raw bytes with the dedicated splat renderer.
@@ -954,15 +928,6 @@ impl ThreeJsViewer {
     // ---------------------------------------------------------------------
     // Render loop
     // ---------------------------------------------------------------------
-
-    /// Render the scene once.
-    pub fn render(&mut self) -> Result<(), String> {
-        Self::call_method_void(
-            &self.renderer,
-            "render",
-            &[self.scene.clone().into(), self.camera.clone().into()],
-        )
-    }
 
     /// Start the continuous render loop.
     pub fn start_render_loop(&mut self) -> Result<(), String> {

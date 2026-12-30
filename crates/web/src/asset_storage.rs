@@ -18,12 +18,6 @@ pub enum AssetStorageError {
     OpfsUnavailable(String),
     /// File system operation failed.
     FileSystem(String),
-    /// Asset not found.
-    NotFound(String),
-    /// Quota exceeded.
-    QuotaExceeded,
-    /// Other error.
-    Other(String),
 }
 
 impl std::fmt::Display for AssetStorageError {
@@ -31,9 +25,6 @@ impl std::fmt::Display for AssetStorageError {
         match self {
             Self::OpfsUnavailable(e) => write!(f, "OPFS unavailable: {e}"),
             Self::FileSystem(e) => write!(f, "File system error: {e}"),
-            Self::NotFound(hash) => write!(f, "Asset not found: {hash}"),
-            Self::QuotaExceeded => write!(f, "Storage quota exceeded"),
-            Self::Other(e) => write!(f, "{e}"),
         }
     }
 }

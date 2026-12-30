@@ -312,6 +312,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (saved_projects, set_saved_projects) = signal(Vec::<persistence::ProjectSummary>::new());
     let (asset_status, set_asset_status) = signal("No assets stored".to_string());
     let (storage_quota, set_storage_quota) = signal(None::<asset_storage::StorageQuota>);
+    let (asset_list, set_asset_list) = signal(Vec::<String>::new());
     let (mask_json, set_mask_json) = signal(
         r#"{
   "width": 5,
@@ -722,6 +723,83 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    let on_list_assets = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let project_id = match current_project_id.get() {
+                Some(id) => id,
+                None => {
+                    set_asset_status.set("Save the project first to get a project ID".into());
+                    return;
+                }
+            };
+            match asset_storage::list_assets(&project_id).await {
+                Ok(hashes) => {
+                    set_asset_list.set(hashes.clone());
+                    set_asset_status
+                        .set(format!("{} asset(s) stored for {project_id}", hashes.len()));
+                }
+                Err(e) => set_asset_status.set(format!("List failed: {e}")),
+            }
+        });
+    };
+    let on_delete_asset = move |hash: String| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let project_id = match current_project_id.get() {
+                Some(id) => id,
+                None => return,
+            };
+            match asset_storage::delete_asset(&project_id, &hash).await {
+                Ok(true) => {
+                    set_asset_status.set(format!("Deleted asset {hash}"));
+                    match asset_storage::list_assets(&project_id).await {
+                        Ok(hashes) => set_asset_list.set(hashes),
+                        Err(_) => {}
+                    }
+                }
+                Ok(false) => set_asset_status.set(format!("Asset {hash} not found")),
+                Err(e) => set_asset_status.set(format!("Delete failed: {e}")),
+            }
+        });
+    };
+    let on_verify_assets = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let project_id = match current_project_id.get() {
+                Some(id) => id,
+                None => {
+                    set_asset_status.set("Save the project first to get a project ID".into());
+                    return;
+                }
+            };
+            let hashes = asset_list.get();
+            if hashes.is_empty() {
+                set_asset_status.set("No assets listed yet — use List assets first".into());
+                return;
+            }
+            let mut ok = 0;
+            let mut problems = Vec::new();
+            for hash in &hashes {
+                match asset_storage::read_asset(&project_id, hash).await {
+                    Ok(Some(bytes)) => {
+                        if img2mesh_core::content_hash(&bytes) == *hash {
+                            ok += 1;
+                        } else {
+                            problems.push(format!("{hash} (hash mismatch)"));
+                        }
+                    }
+                    Ok(None) => problems.push(format!("{hash} (missing)")),
+                    Err(e) => problems.push(format!("{hash} ({e})")),
+                }
+            }
+            if problems.is_empty() {
+                set_asset_status.set(format!("Verified {ok} asset(s): all hashes match"));
+            } else {
+                set_asset_status.set(format!(
+                    "Verified {ok} asset(s); problems: {}",
+                    problems.join(", ")
+                ));
+            }
+        });
+    };
 
     // Initialize viewer when tab is selected
     let on_viewer_tab_selected = move |_| {
@@ -754,6 +832,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         }
                         if !errors.is_empty() {
                             status.push_str(&format!(" Errors: {}.", errors.join(", ")));
+                        }
+                        if let Some(caps) = VIEWER_HANDLE
+                            .with(|h| h.borrow().as_ref().and_then(|v| v.get_capabilities().ok()))
+                        {
+                            status.push_str(&format!(
+                                " WebGL2: {}, WebGPU: {}, max texture {}px.",
+                                if caps.webgl2 { "yes" } else { "no" },
+                                if caps.webgpu { "yes" } else { "no" },
+                                caps.max_texture_size
+                            ));
                         }
                         set_viewer_status.set(status);
                     }
@@ -1294,10 +1382,13 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 let project_id = p.project_id.clone();
                                 let reopen_id = project_id.clone();
                                 let delete_id = project_id.clone();
+                                let counts =
+                                    format!("{} captures · {} artifacts", p.capture_count, p.artifact_count);
                                 view! {
                                     <li>
                                         <span class="file-type">"PRJ"</span>
                                         <span>{p.name}</span>
+                                        <small>{counts}</small>
                                         <button class="button button-secondary" on:click=move |_| on_reopen_project(reopen_id.clone())>"Open"</button>
                                         <button class="button button-secondary" on:click=move |_| on_delete_project(delete_id.clone())>"Delete"</button>
                                     </li>
@@ -1308,9 +1399,28 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"ASSET STORAGE"</span></div>
                     <button class="button button-secondary" on:click=on_save_assets>"Store capture assets"</button>
+                    <button class="button button-secondary" on:click=on_list_assets>"List assets"</button>
+                    <button class="button button-secondary" on:click=on_verify_assets>"Verify assets"</button>
                     <button class="button button-secondary" on:click=on_inspect_storage>"Inspect storage"</button>
                     <div class="project-status">{move || asset_status.get()}</div>
                     {move || storage_quota.get().map(|q| view! { <div class="project-status"><small>{format!("{} assets · {} projects · {} bytes", q.asset_count, q.project_count, q.used_bytes)}</small></div> })}
+                    {move || {
+                        let hashes = asset_list.get();
+                        if hashes.is_empty() {
+                            view! { <div></div> }.into_any()
+                        } else {
+                            view! { <ul class="file-list">{hashes.into_iter().map(|hash| {
+                                let delete_hash = hash.clone();
+                                view! {
+                                    <li>
+                                        <span class="file-type">"OPFS"</span>
+                                        <small>{hash}</small>
+                                        <button class="button button-secondary" on:click=move |_| on_delete_asset(delete_hash.clone())>"Delete"</button>
+                                    </li>
+                                }
+                            }).collect_view()}</ul> }.into_any()
+                        }
+                    }}
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"OUTPUT TARGETS"</span></div>
                     <div class="target-row"><span class="target-dot mesh-dot"></span>"Mesh"</div>
