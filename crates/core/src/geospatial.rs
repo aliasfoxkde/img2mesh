@@ -604,7 +604,10 @@ pub fn transform_point_cloud(
 }
 
 /// Solve a square linear system with Gaussian elimination and partial pivoting.
-fn solve_linear_system(mut matrix: Vec<Vec<f64>>, mut rhs: Vec<f64>) -> Result<Vec<f64>, String> {
+pub(crate) fn solve_linear_system(
+    mut matrix: Vec<Vec<f64>>,
+    mut rhs: Vec<f64>,
+) -> Result<Vec<f64>, String> {
     let size = rhs.len();
     if matrix.len() != size {
         return Err(format!(

@@ -19,6 +19,7 @@ pub mod reconstruction;
 pub mod relief;
 pub mod runtime_adapter;
 pub mod sfm;
+pub mod sfm_geometry;
 pub mod triangulation;
 pub mod viewer;
 

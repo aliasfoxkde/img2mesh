@@ -213,14 +213,16 @@ impl JobQueue {
         }
 
         let timestamp = now_unix_ms();
+        // Zero-pad the counter so lexicographic ID order matches numeric
+        // creation order (list() sorts by id as a tiebreaker).
         let mut id = format!(
-            "job-{timestamp}-{}",
+            "job-{timestamp}-{:010}",
             ID_COUNTER.fetch_add(1, Ordering::Relaxed)
         );
         // Avoid collisions when two processes submit within the same millisecond.
         while record_path(&self.jobs_dir, &id).exists() {
             id = format!(
-                "job-{timestamp}-{}",
+                "job-{timestamp}-{:010}",
                 ID_COUNTER.fetch_add(1, Ordering::Relaxed)
             );
         }
