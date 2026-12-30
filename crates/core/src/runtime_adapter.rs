@@ -235,6 +235,80 @@ impl RuntimeAdapter for RemoteAdapter {
     }
 }
 
+/// Memory probe trait for querying device/system memory capacity.
+///
+/// Implementations query the actual runtime environment (WebGPU device limits,
+/// native CUDA device properties, etc.) and report byte counts to the registry.
+pub trait MemoryProbe: Send + Sync {
+    /// Query device memory capacity in bytes (e.g. GPU VRAM).
+    fn device_capacity_bytes(&self) -> Option<u64>;
+
+    /// Query system memory capacity in bytes (e.g. CPU RAM).
+    fn system_capacity_bytes(&self) -> Option<u64>;
+}
+
+/// Execution pipeline that selects an adapter, verifies provenance, and executes.
+///
+/// The pipeline enforces the backend-neutral contract: it distinguishes true
+/// in-browser WebGPU execution from local/remote execution, and requires
+/// explicit user consent for remote execution.
+pub struct ExecutionPipeline {
+    registry: AdapterRegistry,
+}
+
+impl ExecutionPipeline {
+    /// Create a new execution pipeline with the given adapter registry.
+    pub fn new(registry: AdapterRegistry) -> Self {
+        Self { registry }
+    }
+
+    /// Get a reference to the adapter registry.
+    pub fn registry(&self) -> &AdapterRegistry {
+        &self.registry
+    }
+
+    /// Get a mutable reference to the adapter registry.
+    pub fn registry_mut(&mut self) -> &mut AdapterRegistry {
+        &mut self.registry
+    }
+
+    /// Execute a model request through the pipeline.
+    ///
+    /// Selects an adapter that can execute the request, verifies provenance,
+    /// and executes. Returns an error if no adapter is available or if
+    /// execution fails.
+    pub fn execute(
+        &self,
+        request: &ModelExecutionRequest,
+    ) -> Result<ModelExecutionResult, AdapterError> {
+        let adapter = self
+            .registry
+            .find_adapter(request)
+            .ok_or(AdapterError::ProviderNotSupported)?;
+
+        // Verify provenance: remote execution requires explicit consent.
+        if adapter.execution_location() == ExecutionLocation::Remote
+            && !request.consent_remote_execution
+        {
+            return Err(AdapterError::ProviderNotSupported);
+        }
+
+        adapter.execute(request)
+    }
+
+    /// Apply memory probe results to a model registry.
+    ///
+    /// Queries the probe for device/system capacity and updates the registry.
+    pub fn apply_memory_probe(
+        &self,
+        probe: &dyn MemoryProbe,
+        model_registry: &mut crate::model_registry::ModelRegistry,
+    ) {
+        model_registry.set_device_capacity(probe.device_capacity_bytes());
+        model_registry.set_system_capacity(probe.system_capacity_bytes());
+    }
+}
+
 /// Adapter registry for managing multiple runtime adapters.
 pub struct AdapterRegistry {
     adapters: Vec<Box<dyn RuntimeAdapter>>,

@@ -12,7 +12,7 @@ use axum::{
 };
 use img2mesh_core::{
     BinaryMask, RuntimeCapabilities, extrude_binary_mask,
-    gaussian_splat::{parse_ply_splats, validate_splat_cloud},
+    gaussian_splat::{parse_splat_data, validate_splat_cloud},
     geospatial::{CoordinateReferenceSystem, validate_crs},
     jobs::{JobError, JobQueue, JobRecord, JobState, RetentionPolicy, run_worker},
 };
@@ -46,8 +46,8 @@ async fn relief(
     })))
 }
 
-async fn validate_splat_ply(body: Bytes) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
-    let cloud = parse_ply_splats(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
+async fn validate_splat(body: Bytes) -> Result<Json<serde_json::Value>, (StatusCode, String)> {
+    let cloud = parse_splat_data(&body).map_err(|error| (StatusCode::BAD_REQUEST, error))?;
     let report = validate_splat_cloud(&cloud);
     Ok(Json(serde_json::json!({
         "valid": report.valid,
@@ -227,7 +227,7 @@ async fn main() -> anyhow::Result<()> {
         .route("/health", get(health))
         .route("/api/v1/capabilities", get(capabilities))
         .route("/api/v1/relief", post(relief))
-        .route("/api/v1/splats/validate", post(validate_splat_ply))
+        .route("/api/v1/splats/validate", post(validate_splat))
         .route("/api/v1/crs/validate", post(validate_crs_endpoint))
         .route("/api/v1/jobs", post(submit_job).get(list_jobs))
         .route("/api/v1/jobs/{id}", get(job_status))

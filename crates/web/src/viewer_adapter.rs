@@ -656,9 +656,12 @@ impl ThreeJsViewer {
         self.load_splat_bytes(handle.source.as_bytes(), name)
     }
 
-    /// Load Gaussian splats from raw PLY bytes with the dedicated splat renderer.
+    /// Load Gaussian splats from raw bytes with the dedicated splat renderer.
+    ///
+    /// Supports PLY (ASCII) and `.splat` (32-byte LE records) formats,
+    /// detected automatically from the content.
     pub fn load_splat_bytes(&mut self, data: &[u8], display_name: &str) -> Result<(), String> {
-        let cloud = img2mesh_core::gaussian_splat::parse_ply_splats(data)
+        let cloud = img2mesh_core::gaussian_splat::parse_splat_data(data)
             .map_err(|e| format!("Failed to parse splats: {e}"))?;
         self.load_splat_cloud(&cloud, display_name)
     }

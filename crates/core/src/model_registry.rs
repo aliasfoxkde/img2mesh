@@ -82,6 +82,10 @@ pub struct MemoryReport {
     pub device_budget_bytes: Option<u64>,
     /// Configured system memory budget, if any.
     pub system_budget_bytes: Option<u64>,
+    /// Total device memory capacity (e.g. GPU VRAM), if known.
+    pub device_capacity_bytes: Option<u64>,
+    /// Total system memory capacity (e.g. CPU RAM), if known.
+    pub system_capacity_bytes: Option<u64>,
     /// Number of loaded components.
     pub loaded_components: usize,
 }
@@ -109,6 +113,8 @@ pub struct ModelRegistry {
     components: HashMap<String, ModelComponent>,
     device_budget_bytes: Option<u64>,
     system_budget_bytes: Option<u64>,
+    device_capacity_bytes: Option<u64>,
+    system_capacity_bytes: Option<u64>,
 }
 
 impl Default for ModelRegistry {
@@ -124,6 +130,8 @@ impl ModelRegistry {
             components: HashMap::new(),
             device_budget_bytes: None,
             system_budget_bytes: None,
+            device_capacity_bytes: None,
+            system_capacity_bytes: None,
         }
     }
 
@@ -136,6 +144,8 @@ impl ModelRegistry {
             components: HashMap::new(),
             device_budget_bytes,
             system_budget_bytes,
+            device_capacity_bytes: None,
+            system_capacity_bytes: None,
         }
     }
 
@@ -270,12 +280,24 @@ impl ModelRegistry {
             system_bytes: self.system_bytes(),
             device_budget_bytes: self.device_budget_bytes,
             system_budget_bytes: self.system_budget_bytes,
+            device_capacity_bytes: self.device_capacity_bytes,
+            system_capacity_bytes: self.system_capacity_bytes,
             loaded_components: self
                 .components
                 .values()
                 .filter(|c| c.state != ComponentState::Unloaded)
                 .count(),
         }
+    }
+
+    /// Set the device memory capacity (e.g. GPU VRAM) in bytes.
+    pub fn set_device_capacity(&mut self, bytes: Option<u64>) {
+        self.device_capacity_bytes = bytes;
+    }
+
+    /// Set the system memory capacity (e.g. CPU RAM) in bytes.
+    pub fn set_system_capacity(&mut self, bytes: Option<u64>) {
+        self.system_capacity_bytes = bytes;
     }
 }
 

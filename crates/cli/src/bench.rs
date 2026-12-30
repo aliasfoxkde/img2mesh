@@ -169,7 +169,42 @@ pub fn run(fixtures_dir: &Path, iterations: u32) -> Result<BenchmarkReport> {
         },
     )?);
 
-    // 5. Model package validation and checksum verification (synthetic).
+    // 5. Gaussian splat .splat format parsing (synthetic 32-byte records).
+    let splat_data: Vec<u8> = (0..100)
+        .flat_map(|i| {
+            let mut record = Vec::new();
+            record.extend_from_slice(&(i as f32).to_le_bytes());
+            record.extend_from_slice(&((i + 1) as f32).to_le_bytes());
+            record.extend_from_slice(&((i + 2) as f32).to_le_bytes());
+            record.extend_from_slice(&0.1f32.to_le_bytes());
+            record.extend_from_slice(&0.2f32.to_le_bytes());
+            record.extend_from_slice(&0.3f32.to_le_bytes());
+            record.push(255);
+            record.push(128);
+            record.push(0);
+            record.push(200);
+            record.push(255);
+            record.push(128);
+            record.push(128);
+            record.push(128);
+            record
+        })
+        .collect();
+    let splat_cloud = img2mesh_core::gaussian_splat::parse_splat_bytes(&splat_data)
+        .map_err(|error| anyhow::anyhow!(".splat parse failed: {error}"))?;
+    benchmarks.push(time_bench(
+        "splat_binary_parse",
+        "(synthetic)",
+        iterations,
+        serde_json::json!({ "splats": splat_cloud.splats.len() }),
+        || {
+            img2mesh_core::gaussian_splat::parse_splat_bytes(&splat_data)
+                .map(|_| ())
+                .map_err(|error| anyhow::anyhow!(".splat parse failed: {error}"))
+        },
+    )?);
+
+    // 6. Model package validation and checksum verification (synthetic).
     let weights = b"benchmark-weights-bytes".to_vec();
     let config = b"{\"benchmark\": true}".to_vec();
     let mut hasher = Sha256::new();
@@ -221,6 +256,7 @@ pub fn run(fixtures_dir: &Path, iterations: u32) -> Result<BenchmarkReport> {
             retrieval_date: "2026-12-29".to_string(),
         },
         baselines: vec![],
+        quantizations: vec![],
     };
     let mut files = HashMap::new();
     files.insert("weights/model.bin".to_string(), weights.clone());

@@ -253,6 +253,8 @@ pub struct ModelPackageManifest {
     pub attribution: Attribution,
     /// Quality/performance baseline references.
     pub baselines: Vec<BaselineReference>,
+    /// Quantization records for GGUF or other quantized variants.
+    pub quantizations: Vec<QuantizationRecord>,
 }
 
 /// Model package file.
@@ -352,6 +354,44 @@ pub struct BaselineReference {
     pub metrics: serde_json::Value,
 }
 
+/// Quantization record for GGUF or other quantized model variants.
+///
+/// Tracks the quantization method, baseline reference, and per-backend
+/// validation results. Quantized variants must be validated against the
+/// baseline (e.g. Q8) for quality, performance and memory parity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct QuantizationRecord {
+    /// Quantization method (e.g. "Q4_K_M", "Q5_K_M", "Q8_0").
+    pub method: String,
+    /// Baseline method this variant is compared against (e.g. "Q8_0").
+    pub baseline_method: String,
+    /// Quality parity score (0.0 to 1.0, where 1.0 is identical to baseline).
+    pub quality_parity: f64,
+    /// Performance ratio (quantized latency / baseline latency, where < 1.0 is faster).
+    pub performance_ratio: f64,
+    /// Memory ratio (quantized memory / baseline memory, where < 1.0 is smaller).
+    pub memory_ratio: f64,
+    /// Per-backend validation results.
+    pub backend_validations: Vec<BackendValidation>,
+}
+
+/// Per-backend validation result for a quantized variant.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BackendValidation {
+    /// Backend identifier (e.g. "cuda", "vulkan", "webgpu").
+    pub backend: String,
+    /// Whether this backend passed validation.
+    pub passed: bool,
+    /// Quality score on this backend (0.0 to 1.0).
+    pub quality_score: f64,
+    /// Latency in milliseconds.
+    pub latency_ms: f64,
+    /// Memory usage in bytes.
+    pub memory_bytes: u64,
+    /// Notes or failure reason.
+    pub notes: Option<String>,
+}
+
 /// Runtime capabilities for model execution.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RuntimeCapabilities {
@@ -380,6 +420,11 @@ pub struct ModelExecutionRequest {
     pub seed: Option<u64>,
     /// Settings (e.g., quality, resolution).
     pub settings: serde_json::Value,
+    /// Explicit user consent for remote execution.
+    ///
+    /// Remote execution requires explicit consent. This field must be `true`
+    /// for remote adapters to execute the request.
+    pub consent_remote_execution: bool,
 }
 
 /// Model execution result.
@@ -489,6 +534,7 @@ mod tests {
                 retrieval_date: "2026-12-28".to_string(),
             },
             baselines: vec![],
+            quantizations: vec![],
         };
 
         let json = serde_json::to_string(&manifest).unwrap();
@@ -588,6 +634,7 @@ mod tests {
                 retrieval_date: "2026-12-28".to_string(),
             },
             baselines: vec![],
+            quantizations: vec![],
         }
     }
 

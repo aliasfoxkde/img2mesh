@@ -22,10 +22,12 @@ use crate::sfm_geometry::{
 const DEFAULT_FOCAL: f64 = 50.0;
 /// Default principal point used when no calibration is available (pixels).
 const DEFAULT_PRINCIPAL: [f64; 2] = [320.0, 240.0];
-/// Patch half-size for the descriptor window (pixels).
-const PATCH_RADIUS: i32 = 4;
-/// Descriptor dimensionality (8×8 gradient orientation histogram).
-const DESCRIPTOR_DIM: usize = 64;
+/// FAST-12 corner detection threshold (intensity units).
+const FAST_THRESHOLD: u8 = 20;
+/// ORB-style descriptor patch radius (pixels).
+const ORB_PATCH_RADIUS: i32 = 8;
+/// ORB-style descriptor bit count (128 bits from 64 pairwise comparisons).
+const ORB_DESCRIPTOR_BITS: usize = 128;
 
 /// Estimate a second camera pose from 2D–2D correspondences observed against
 /// a reference camera, then triangulate them.
@@ -524,96 +526,19 @@ pub fn extract_features(
         return Err("Image too small for feature extraction".to_string());
     }
 
-    // Step 1: Compute image gradients.
-    let mut gradient_x = vec![0.0f64; (width * height) as usize];
-    let mut gradient_y = vec![0.0f64; (width * height) as usize];
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let idx = (y * width + x) as usize;
-            let left = gray.get_pixel((x - 1) as u32, y as u32)[0] as f64;
-            let right = gray.get_pixel((x + 1) as u32, y as u32)[0] as f64;
-            let up = gray.get_pixel(x as u32, (y - 1) as u32)[0] as f64;
-            let down = gray.get_pixel(x as u32, (y + 1) as u32)[0] as f64;
-            gradient_x[idx] = (right - left) / 2.0;
-            gradient_y[idx] = (down - up) / 2.0;
-        }
-    }
+    // Step 1: Detect FAST-12 corners.
+    let mut corners = detect_fast_corners(&gray, FAST_THRESHOLD);
 
-    // Step 2: Compute Harris corner response.
-    let harris_sigma = 1.0;
-    let harris_k = 0.04;
-    let mut harris_response = vec![0.0f64; (width * height) as usize];
-    for y in 1..height - 1 {
-        for x in 1..width - 1 {
-            let idx = (y * width + x) as usize;
-            let mut sum_xx = 0.0;
-            let mut sum_yy = 0.0;
-            let mut sum_xy = 0.0;
-            // Gaussian-weighted window.
-            for dy in -2..=2 {
-                for dx in -2..=2 {
-                    let nx = x + dx;
-                    let ny = y + dy;
-                    if nx < 0 || nx >= width || ny < 0 || ny >= height {
-                        continue;
-                    }
-                    let nidx = (ny * width + nx) as usize;
-                    let weight =
-                        (-(dx * dx + dy * dy) as f64 / (2.0 * harris_sigma * harris_sigma)).exp();
-                    sum_xx += weight * gradient_x[nidx] * gradient_x[nidx];
-                    sum_yy += weight * gradient_y[nidx] * gradient_y[nidx];
-                    sum_xy += weight * gradient_x[nidx] * gradient_y[nidx];
-                }
-            }
-            let det = sum_xx * sum_yy - sum_xy * sum_xy;
-            let trace = sum_xx + sum_yy;
-            harris_response[idx] = det - harris_k * trace * trace;
-        }
-    }
-
-    // Step 3: Non-maximum suppression and thresholding.
-    let mut corners: Vec<(i32, i32, f64)> = Vec::new();
-    let threshold = harris_response.iter().cloned().fold(0.0f64, f64::max) * 0.01;
-    for y in 2..height - 2 {
-        for x in 2..width - 2 {
-            let idx = (y * width + x) as usize;
-            let response = harris_response[idx];
-            if response < threshold {
-                continue;
-            }
-            // Non-maximum suppression in a 3×3 window.
-            let mut is_max = true;
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if dx == 0 && dy == 0 {
-                        continue;
-                    }
-                    let nidx = ((y + dy) * width + (x + dx)) as usize;
-                    if harris_response[nidx] > response {
-                        is_max = false;
-                        break;
-                    }
-                }
-                if !is_max {
-                    break;
-                }
-            }
-            if is_max {
-                corners.push((x, y, response));
-            }
-        }
-    }
-
-    // Step 4: Sort by response and limit to max_features.
+    // Step 2: Sort by score and limit to max_features.
     corners.sort_by(|a, b| b.2.partial_cmp(&a.2).unwrap_or(std::cmp::Ordering::Equal));
     corners.truncate(settings.max_features);
 
-    // Step 5: Compute patch descriptors.
+    // Step 3: Compute ORB-style binary descriptors.
     let mut keypoints = Vec::with_capacity(corners.len());
     let mut descriptors = Vec::with_capacity(corners.len());
     for &(x, y, _) in &corners {
         keypoints.push([x as f32, y as f32]);
-        descriptors.push(compute_patch_descriptor(&gray, x, y));
+        descriptors.push(compute_orb_descriptor(&gray, x, y));
     }
 
     Ok(FeatureExtractionResult {
@@ -624,83 +549,119 @@ pub fn extract_features(
     })
 }
 
-/// Compute a rotation-invariant gradient-orientation histogram descriptor
-/// for a patch.
+/// Detect FAST-12 corners in a grayscale image.
 ///
-/// The histogram is aligned to the patch's dominant gradient orientation
-/// (smoothed peak of a coarse histogram) so in-plane rotation between views
-/// does not change the descriptor. Gradient contributions are weighted by a
-/// Gaussian centred on the keypoint to limit sensitivity to small
-/// localisation shifts, and the result is L2-normalised.
-fn compute_patch_descriptor(gray: &image::GrayImage, cx: i32, cy: i32) -> Vec<f32> {
+/// Returns (x, y, score) tuples for corners where at least 12 consecutive
+/// pixels on a circle of radius 3 are all brighter or all darker than the
+/// center pixel by at least `threshold` intensity units.
+fn detect_fast_corners(gray: &image::GrayImage, threshold: u8) -> Vec<(i32, i32, f32)> {
     let width = gray.width() as i32;
     let height = gray.height() as i32;
-    let radius = PATCH_RADIUS;
-    let sigma = radius as f32 / 1.5;
+    let mut corners = Vec::new();
 
-    // First pass: collect weighted gradient samples and a coarse orientation
-    // histogram used to find the dominant orientation.
-    const COARSE_BINS: usize = 72;
-    let mut coarse = vec![0.0f32; COARSE_BINS];
-    let mut samples: Vec<(f32, f32)> = Vec::new();
-    for dy in -radius..=radius {
-        for dx in -radius..=radius {
-            let x = cx + dx;
-            let y = cy + dy;
-            if x < 1 || x >= width - 1 || y < 1 || y >= height - 1 {
-                continue;
+    // Circle of radius 3: 16 pixels.
+    let circle: [(i32, i32); 16] = [
+        (0, -3),
+        (1, -3),
+        (2, -2),
+        (3, -1),
+        (3, 0),
+        (3, 1),
+        (2, 2),
+        (1, 3),
+        (0, 3),
+        (-1, 3),
+        (-2, 2),
+        (-3, 1),
+        (-3, 0),
+        (-3, -1),
+        (-2, -2),
+        (-1, -3),
+    ];
+
+    for y in 3..height - 3 {
+        for x in 3..width - 3 {
+            let center = gray.get_pixel(x as u32, y as u32)[0];
+            let mut brighter = 0u32;
+            let mut darker = 0u32;
+            let mut is_corner = false;
+
+            for &(dx, dy) in &circle {
+                let pixel = gray.get_pixel((x + dx) as u32, (y + dy) as u32)[0];
+                let diff = pixel as i32 - center as i32;
+                if diff >= threshold as i32 {
+                    brighter += 1;
+                    darker = 0;
+                } else if diff <= -(threshold as i32) {
+                    darker += 1;
+                    brighter = 0;
+                } else {
+                    brighter = 0;
+                    darker = 0;
+                }
+                if brighter >= 12 || darker >= 12 {
+                    is_corner = true;
+                    break;
+                }
             }
-            let left = gray.get_pixel((x - 1) as u32, y as u32)[0] as f32;
-            let right = gray.get_pixel((x + 1) as u32, y as u32)[0] as f32;
-            let up = gray.get_pixel(x as u32, (y - 1) as u32)[0] as f32;
-            let down = gray.get_pixel(x as u32, (y + 1) as u32)[0] as f32;
-            let gx = (right - left) / 2.0;
-            let gy = (down - up) / 2.0;
-            let magnitude = (gx * gx + gy * gy).sqrt();
-            if magnitude < 1e-6 {
-                continue;
+
+            if is_corner {
+                // Score: sum of absolute differences for the 12 pixels that triggered.
+                let score = circle
+                    .iter()
+                    .take(12)
+                    .map(|&(dx, dy)| {
+                        let pixel = gray.get_pixel((x + dx) as u32, (y + dy) as u32)[0];
+                        (pixel as i32 - center as i32).abs() as f32
+                    })
+                    .sum();
+                corners.push((x, y, score));
             }
-            let weight = (-((dx * dx + dy * dy) as f32) / (2.0 * sigma * sigma)).exp();
-            let angle = gy.atan2(gx).to_degrees();
-            let angle = if angle < 0.0 { angle + 360.0 } else { angle };
-            let bin = ((angle / 360.0) * COARSE_BINS as f32) as usize % COARSE_BINS;
-            coarse[bin] += magnitude * weight;
-            samples.push((angle, magnitude * weight));
         }
     }
 
-    // Dominant orientation: peak of a [1, 2, 3, 2, 1]-smoothed coarse histogram.
-    let mut dominant = 0.0f32;
-    let mut best = -1.0f32;
-    for i in 0..COARSE_BINS {
-        let smoothed = (coarse[(COARSE_BINS + i - 2) % COARSE_BINS]
-            + 2.0 * coarse[(COARSE_BINS + i - 1) % COARSE_BINS]
-            + 3.0 * coarse[i]
-            + 2.0 * coarse[(i + 1) % COARSE_BINS]
-            + coarse[(i + 2) % COARSE_BINS])
-            / 9.0;
-        if smoothed > best {
-            best = smoothed;
-            dominant = (i as f32 / COARSE_BINS as f32) * 360.0;
-        }
+    corners
+}
+
+/// Compute an ORB-style binary descriptor for a patch.
+///
+/// Samples 128 bits from a 17×17 patch (radius 8) using pairwise intensity
+/// comparisons. Each bit is 1 if the first pixel is brighter than the second,
+/// 0 otherwise. The descriptor is stored as a `Vec<f32>` with values 0.0 or 1.0
+/// for compatibility with the existing contract.
+fn compute_orb_descriptor(gray: &image::GrayImage, cx: i32, cy: i32) -> Vec<f32> {
+    let width = gray.width() as i32;
+    let height = gray.height() as i32;
+    let radius = ORB_PATCH_RADIUS;
+    let mut bits = Vec::with_capacity(ORB_DESCRIPTOR_BITS);
+
+    // Deterministic sampling pattern: 64 pairs of positions in the patch.
+    // For each pair, compare intensities: if I(p1) > I(p2), bit = 1, else 0.
+    for i in 0..64 {
+        // Deterministic positions based on bit index.
+        let angle1 = (i as f32 * 5.625).to_radians(); // 360/64 = 5.625
+        let angle2 = angle1 + 2.8125; // offset by half
+        let r1 = radius as f32 * 0.5;
+        let r2 = radius as f32 * 0.8;
+
+        let x1 = cx + (r1 * angle1.cos()) as i32;
+        let y1 = cy + (r1 * angle1.sin()) as i32;
+        let x2 = cx + (r2 * angle2.cos()) as i32;
+        let y2 = cy + (r2 * angle2.sin()) as i32;
+
+        // Clip to image bounds.
+        let x1 = x1.clamp(0, width - 1);
+        let y1 = y1.clamp(0, height - 1);
+        let x2 = x2.clamp(0, width - 1);
+        let y2 = y2.clamp(0, height - 1);
+
+        let p1 = gray.get_pixel(x1 as u32, y1 as u32)[0];
+        let p2 = gray.get_pixel(x2 as u32, y2 as u32)[0];
+
+        bits.push(if p1 > p2 { 1.0 } else { 0.0 });
     }
 
-    // Second pass: histogram rotated into the dominant-orientation frame.
-    let mut histogram = vec![0.0f32; DESCRIPTOR_DIM];
-    for &(angle, weight) in &samples {
-        let rotated = (angle - dominant + 360.0) % 360.0;
-        let bin = ((rotated / 360.0) * DESCRIPTOR_DIM as f32) as usize % DESCRIPTOR_DIM;
-        histogram[bin] += weight;
-    }
-
-    // L2 normalise.
-    let norm = histogram.iter().map(|v| v * v).sum::<f32>().sqrt();
-    if norm > 1e-6 {
-        for value in histogram.iter_mut() {
-            *value /= norm;
-        }
-    }
-    histogram
+    bits
 }
 
 /// Match features between two images using descriptor nearest-neighbour with
@@ -770,17 +731,21 @@ pub fn match_features(
     })
 }
 
-/// Compute the L2 distance between two descriptors.
+/// Compute the Hamming distance between two binary descriptors.
+///
+/// For ORB-style binary descriptors stored as `Vec<f32>` with values 0.0 or 1.0,
+/// the Hamming distance is the count of positions where the values differ.
 fn descriptor_distance(d1: &[f32], d2: &[f32]) -> f32 {
     if d1.len() != d2.len() {
         return f32::MAX;
     }
-    let mut sum = 0.0;
+    let mut distance = 0.0;
     for (&a, &b) in d1.iter().zip(d2) {
-        let diff = a - b;
-        sum += diff * diff;
+        if (a > 0.5) != (b > 0.5) {
+            distance += 1.0;
+        }
     }
-    sum.sqrt()
+    distance
 }
 
 /// Deterministic 64-bit PRNG (splitmix64) for reproducible RANSAC sampling.

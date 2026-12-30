@@ -343,6 +343,142 @@ fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
 }
 
+/// Parse `.splat` format Gaussian splats (32-byte little-endian records).
+///
+/// Record layout (antimatter15/splat reference, commit ba182b51b7c2):
+/// - Offset 0: f32×3 position
+/// - Offset 12: f32×3 linear scale
+/// - Offset 24: u8×3 color (sRGB-encoded)
+/// - Offset 27: u8 alpha
+/// - Offset 28: u8×4 rotation quaternion (w, x, y, z), decoded as `(b − 128) / 128`
+///   and normalized
+///
+/// Color bytes are sRGB-encoded and converted to linear space to match the
+/// [`GaussianSplat::color`] contract. Alpha maps directly to opacity.
+pub fn parse_splat_bytes(data: &[u8]) -> Result<GaussianSplatCloud, String> {
+    const RECORD_SIZE: usize = 32;
+    if data.is_empty() {
+        return Err("Empty .splat file".to_string());
+    }
+    if !data.len().is_multiple_of(RECORD_SIZE) {
+        return Err(format!(
+            ".splat file size {} is not a multiple of {RECORD_SIZE} bytes",
+            data.len()
+        ));
+    }
+    let count = data.len() / RECORD_SIZE;
+    let mut splats = Vec::with_capacity(count);
+    for i in 0..count {
+        let rec = &data[i * RECORD_SIZE..(i + 1) * RECORD_SIZE];
+        let position = [
+            f32::from_le_bytes(rec[0..4].try_into().unwrap()),
+            f32::from_le_bytes(rec[4..8].try_into().unwrap()),
+            f32::from_le_bytes(rec[8..12].try_into().unwrap()),
+        ];
+        let scale = [
+            f32::from_le_bytes(rec[12..16].try_into().unwrap()),
+            f32::from_le_bytes(rec[16..20].try_into().unwrap()),
+            f32::from_le_bytes(rec[20..24].try_into().unwrap()),
+        ];
+        let color = [
+            srgb_to_linear(rec[24] as f32 / 255.0),
+            srgb_to_linear(rec[25] as f32 / 255.0),
+            srgb_to_linear(rec[26] as f32 / 255.0),
+        ];
+        let opacity = rec[27] as f32 / 255.0;
+        let rotation = [
+            (rec[28] as f32 - 128.0) / 128.0,
+            (rec[29] as f32 - 128.0) / 128.0,
+            (rec[30] as f32 - 128.0) / 128.0,
+            (rec[31] as f32 - 128.0) / 128.0,
+        ];
+        // Normalize quaternion; zero rotation becomes identity.
+        let norm = rotation.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let rotation = if norm > 1e-6 {
+            [
+                rotation[0] / norm,
+                rotation[1] / norm,
+                rotation[2] / norm,
+                rotation[3] / norm,
+            ]
+        } else {
+            [1.0, 0.0, 0.0, 0.0]
+        };
+        splats.push(GaussianSplat {
+            position,
+            scale,
+            rotation,
+            color,
+            opacity,
+        });
+    }
+    // Compute bounding box.
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut min_z = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    let mut max_z = f32::MIN;
+    for splat in &splats {
+        min_x = min_x.min(splat.position[0]);
+        min_y = min_y.min(splat.position[1]);
+        min_z = min_z.min(splat.position[2]);
+        max_x = max_x.max(splat.position[0]);
+        max_y = max_y.max(splat.position[1]);
+        max_z = max_z.max(splat.position[2]);
+    }
+    Ok(GaussianSplatCloud {
+        splats,
+        coordinate_frame: "world".to_string(),
+        bounding_box: [
+            min_x as f64,
+            min_y as f64,
+            min_z as f64,
+            max_x as f64,
+            max_y as f64,
+            max_z as f64,
+        ],
+    })
+}
+
+/// Convert sRGB to linear space.
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// Detect the Gaussian splat format from raw bytes.
+///
+/// Returns `Some(GaussianSplatFormat::Ply)` if the data starts with a PLY header,
+/// `Some(GaussianSplatFormat::Splat)` if the length is a multiple of 32 bytes,
+/// or `None` if the format cannot be determined.
+pub fn detect_splat_format(data: &[u8]) -> Option<GaussianSplatFormat> {
+    if data.starts_with(b"ply\n") || data.starts_with(b"ply\r\n") {
+        return Some(GaussianSplatFormat::Ply);
+    }
+    if !data.is_empty() && data.len().is_multiple_of(32) {
+        return Some(GaussianSplatFormat::Splat);
+    }
+    None
+}
+
+/// Parse Gaussian splats from raw bytes, detecting the format automatically.
+///
+/// Supports PLY (ASCII) and `.splat` (32-byte LE records) formats.
+pub fn parse_splat_data(data: &[u8]) -> Result<GaussianSplatCloud, String> {
+    match detect_splat_format(data) {
+        Some(GaussianSplatFormat::Ply) => parse_ply_splats(data),
+        Some(GaussianSplatFormat::Splat) => parse_splat_bytes(data),
+        _ => Err(
+            "Unrecognized splat format: expected PLY header or 32-byte-aligned .splat records"
+                .to_string(),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,5 +569,99 @@ mod tests {
             "end_header\n",
         );
         assert!(parse_ply_splats(ply.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn test_parse_splat_bytes_reads_32byte_records() {
+        // Build a minimal .splat file with 2 records.
+        let mut data = Vec::new();
+        // Record 1: position (1, 2, 3), scale (0.1, 0.2, 0.3), color (255, 128, 0), alpha 200, rotation identity.
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+        data.extend_from_slice(&2.0f32.to_le_bytes());
+        data.extend_from_slice(&3.0f32.to_le_bytes());
+        data.extend_from_slice(&0.1f32.to_le_bytes());
+        data.extend_from_slice(&0.2f32.to_le_bytes());
+        data.extend_from_slice(&0.3f32.to_le_bytes());
+        data.push(255);
+        data.push(128);
+        data.push(0);
+        data.push(200);
+        data.push(255); // w = 1.0 encoded
+        data.push(128); // x = 0.0
+        data.push(128); // y = 0.0
+        data.push(128); // z = 0.0
+        // Record 2: position (4, 5, 6), scale (0.4, 0.5, 0.6), color (0, 0, 255), alpha 100, rotation identity.
+        data.extend_from_slice(&4.0f32.to_le_bytes());
+        data.extend_from_slice(&5.0f32.to_le_bytes());
+        data.extend_from_slice(&6.0f32.to_le_bytes());
+        data.extend_from_slice(&0.4f32.to_le_bytes());
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+        data.extend_from_slice(&0.6f32.to_le_bytes());
+        data.push(0);
+        data.push(0);
+        data.push(255);
+        data.push(100);
+        data.push(255);
+        data.push(128);
+        data.push(128);
+        data.push(128);
+
+        let cloud = parse_splat_bytes(&data).expect(".splat should parse");
+        assert_eq!(cloud.splats.len(), 2);
+        assert_eq!(cloud.splats[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(cloud.splats[1].position, [4.0, 5.0, 6.0]);
+        assert!((cloud.splats[0].opacity - 200.0 / 255.0).abs() < 0.01);
+        assert!((cloud.splats[1].opacity - 100.0 / 255.0).abs() < 0.01);
+        // Bounding box spans both splats.
+        assert_eq!(cloud.bounding_box[3], 4.0);
+        assert_eq!(cloud.bounding_box[4], 5.0);
+        assert_eq!(cloud.bounding_box[5], 6.0);
+    }
+
+    #[test]
+    fn test_parse_splat_bytes_rejects_non_multiple_of_32() {
+        let data = vec![0u8; 31];
+        assert!(parse_splat_bytes(&data).is_err());
+    }
+
+    #[test]
+    fn test_detect_splat_format() {
+        let ply = b"ply\nformat ascii 1.0\n";
+        assert_eq!(detect_splat_format(ply), Some(GaussianSplatFormat::Ply));
+
+        let splat = vec![0u8; 64]; // 2 records
+        assert_eq!(
+            detect_splat_format(&splat),
+            Some(GaussianSplatFormat::Splat)
+        );
+
+        let unknown = vec![0u8; 33]; // not a multiple of 32
+        assert_eq!(detect_splat_format(&unknown), None);
+    }
+
+    #[test]
+    fn test_parse_splat_data_detects_format() {
+        let ply = concat!(
+            "ply\n",
+            "format ascii 1.0\n",
+            "element vertex 1\n",
+            "property float x\n",
+            "property float y\n",
+            "property float z\n",
+            "end_header\n",
+            "1 2 3\n",
+        );
+        let cloud = parse_splat_data(ply.as_bytes()).expect("PLY should parse");
+        assert_eq!(cloud.splats.len(), 1);
+
+        let mut splat_data = Vec::new();
+        splat_data.extend_from_slice(&1.0f32.to_le_bytes());
+        splat_data.extend_from_slice(&2.0f32.to_le_bytes());
+        splat_data.extend_from_slice(&3.0f32.to_le_bytes());
+        splat_data.extend([0.1f32; 3].iter().flat_map(|v| v.to_le_bytes()));
+        splat_data.extend_from_slice(&[255, 128, 0, 200]);
+        splat_data.extend_from_slice(&[255, 128, 128, 128]);
+        let cloud = parse_splat_data(&splat_data).expect(".splat should parse");
+        assert_eq!(cloud.splats.len(), 1);
     }
 }

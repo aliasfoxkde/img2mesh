@@ -11,7 +11,7 @@ use img2mesh_core::{
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
     extrude_binary_mask,
-    gaussian_splat::{parse_ply_splats, validate_splat_cloud},
+    gaussian_splat::{parse_splat_data, validate_splat_cloud},
     geospatial::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
         compute_gcp_residuals, fit_transform_parameters, transform_point_cloud, validate_crs,
@@ -125,11 +125,11 @@ enum Command {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Parse and validate a Gaussian splat PLY file.
+    /// Parse and validate a Gaussian splat file (PLY or .splat format).
     ValidateSplat {
-        /// Input PLY file path.
-        #[arg(value_name = "PLY_FILE")]
-        ply_file: PathBuf,
+        /// Input splat file path (PLY or .splat).
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
     },
     /// Validate a CRS definition.
     ValidateCrs {
@@ -572,11 +572,11 @@ fn main() -> Result<()> {
             }
             _ => bail!("unknown artifact kind '{kind}' (expected point-cloud or mesh)"),
         },
-        Command::ValidateSplat { ply_file } => {
-            let data = fs::read(&ply_file)
-                .with_context(|| format!("could not read {}", ply_file.display()))?;
-            let cloud = parse_ply_splats(&data)
-                .map_err(|error| anyhow::anyhow!("PLY parse failed: {error}"))?;
+        Command::ValidateSplat { file } => {
+            let data =
+                fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
+            let cloud = parse_splat_data(&data)
+                .map_err(|error| anyhow::anyhow!("splat parse failed: {error}"))?;
             let report = validate_splat_cloud(&cloud);
             println!("Splats: {} (valid: {})", report.splat_count, report.valid);
             for warning in &report.warnings {
