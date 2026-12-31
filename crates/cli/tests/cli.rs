@@ -641,8 +641,20 @@ fn jobs_resume_requeues_cancelled_job() {
     assert_eq!(resumed["state"].as_str(), Some("queued"));
     assert_eq!(resumed["cancel_requested"].as_bool(), Some(false));
 
-    // Resuming a queued job is rejected.
-    let again = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "resume", &id]);
+    // Resuming a queued job is rejected. Use a second job submitted after
+    // the worker has already been observed cancelling, so the running worker
+    // cannot race this check by completing the first job.
+    let second = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs", "submit", "--kind", "relief", "--params", params, "--json",
+        ],
+    );
+    assert!(second.status.success(), "{}", stderr_of(&second));
+    let second: serde_json::Value = serde_json::from_str(&stdout_of(&second)).unwrap();
+    let second_id = second["id"].as_str().expect("second job id");
+    let again = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "resume", second_id]);
     assert!(!again.status.success());
     assert!(stderr_of(&again).contains("could not resume job"));
 
