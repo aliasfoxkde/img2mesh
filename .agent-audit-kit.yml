@@ -1,0 +1,15 @@
+# AgentAuditKit project configuration.
+# https://sattyamjjain.github.io/agent-audit-kit/docs/reference/configuration
+waivers:
+  - rule: AAK-SUPPLY-005
+    path: Cargo.lock
+    reason: >-
+      The 281-crate lockfile is structural, not bloat: Leptos CSR (a
+      non-negotiable product requirement) contributes ~390 tree lines, and
+      axum, rmcp, image and zip are each required by a shipped capability.
+      Every direct dependency is verified in use (no unused crates). The
+      expiry date is the review deadline: reducing below 200 would require
+      dropping a required framework, so the waiver lapses if the count is
+      not re-justified by then.
+    owner: aliasfoxkde
+    expires: 2027-06-30
