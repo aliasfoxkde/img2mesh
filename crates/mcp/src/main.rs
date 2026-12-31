@@ -147,6 +147,18 @@ fn read_project_manifest(
         .as_deref()
         .filter(|value| !value.trim().is_empty())
         .unwrap_or(DEFAULT_MANIFEST_NAME);
+    // The manifest name is a caller-supplied path segment: reject traversal and
+    // separators so it cannot escape the project directory.
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains(':')
+        || name.chars().any(char::is_control)
+    {
+        return Err(format!("manifest name '{name}' is not a safe file name"));
+    }
     let manifest_path = project_dir.join(name);
     let metadata = fs::metadata(&manifest_path)
         .map_err(|_| format!("manifest '{name}' not found in project directory"))?;
@@ -155,7 +167,16 @@ fn read_project_manifest(
             "manifest '{name}' exceeds the {MAX_MANIFEST_BYTES} byte limit"
         ));
     }
-    let contents = fs::read_to_string(&manifest_path)
+    // Re-verify containment at the read site: the manifest path must
+    // canonicalize to a location inside the project directory, closing any
+    // symlink swap between resolution and read.
+    let canonical_manifest = manifest_path
+        .canonicalize()
+        .map_err(|_| format!("manifest '{name}' is not reachable inside the project directory"))?;
+    if !canonical_manifest.starts_with(project_dir) {
+        return Err(format!("manifest '{name}' escapes the project directory"));
+    }
+    let contents = fs::read_to_string(&canonical_manifest)
         .map_err(|error| format!("could not read manifest '{name}': {error}"))?;
     serde_json::from_str::<ProjectManifest>(&contents)
         .map_err(|error| format!("manifest '{name}' is invalid: {error}"))
@@ -192,14 +213,34 @@ fn collect_project_files(
     for capture in &manifest.captures {
         let relative = format!("captures/{}/{}", capture.id, capture.file_name);
         let path = project_dir.join(&relative);
-        let bytes = fs::read(&path)
+        // Re-verify containment at the read site: every capture file must
+        // canonicalize to a location inside the project directory.
+        let canonical_path = path.canonicalize().map_err(|_| {
+            format!("capture file '{relative}' is not reachable inside the project directory")
+        })?;
+        if !canonical_path.starts_with(project_dir) {
+            return Err(format!(
+                "capture file '{relative}' escapes the project directory"
+            ));
+        }
+        let bytes = fs::read(&canonical_path)
             .map_err(|error| format!("could not read capture file '{relative}': {error}"))?;
         push(relative, bytes, &mut files, &mut total_bytes)?;
     }
     for artifact in &manifest.artifacts {
         let relative = format!("artifacts/{}", artifact.relative_path);
         let path = project_dir.join(&relative);
-        let bytes = fs::read(&path)
+        // Re-verify containment at the read site: every artifact file must
+        // canonicalize to a location inside the project directory.
+        let canonical_path = path.canonicalize().map_err(|_| {
+            format!("artifact file '{relative}' is not reachable inside the project directory")
+        })?;
+        if !canonical_path.starts_with(project_dir) {
+            return Err(format!(
+                "artifact file '{relative}' escapes the project directory"
+            ));
+        }
+        let bytes = fs::read(&canonical_path)
             .map_err(|error| format!("could not read artifact file '{relative}': {error}"))?;
         push(relative, bytes, &mut files, &mut total_bytes)?;
     }
@@ -430,7 +471,35 @@ impl Img2MeshMcp {
             Ok(output) => output,
             Err(error) => return error,
         };
-        if let Err(error) = fs::write(&output, &archive) {
+        // Re-verify containment at the write site: the destination directory
+        // must canonicalize inside the project root, closing any symlink swap
+        // between resolution and write. The file name is taken from the
+        // resolved path so the written target cannot differ from the checked
+        // one.
+        let canonical_root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(error) => return format!("project root unavailable: {error}"),
+        };
+        let Some(output_parent_raw) = output.parent() else {
+            return format!("'{}' has no parent directory", args.output_path);
+        };
+        let output_parent = match output_parent_raw.canonicalize() {
+            Ok(parent) => parent,
+            Err(_) => {
+                return format!(
+                    "parent of '{}' does not exist inside the project root",
+                    args.output_path
+                );
+            }
+        };
+        if !output_parent.starts_with(&canonical_root) {
+            return format!("'{}' escapes the project root", args.output_path);
+        }
+        let Some(output_file_name) = output.file_name() else {
+            return format!("'{}' has no file name", args.output_path);
+        };
+        let output_file = output_parent.join(output_file_name);
+        if let Err(error) = fs::write(&output_file, &archive) {
             return format!("could not write archive: {error}");
         }
 

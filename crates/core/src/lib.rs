@@ -219,6 +219,19 @@ impl ProjectManifest {
                     capture.id.clone(),
                 ));
             }
+            // Capture IDs and file names become path segments under captures/;
+            // reject traversal and platform-specific separators before any
+            // filesystem adapter joins them.
+            if !is_safe_path_segment(&capture.id) {
+                return Err(ProjectValidationError::UnsafeCapturePath(
+                    capture.id.clone(),
+                ));
+            }
+            if capture.file_name.trim().is_empty() || !is_safe_path_segment(&capture.file_name) {
+                return Err(ProjectValidationError::UnsafeCapturePath(
+                    capture.file_name.clone(),
+                ));
+            }
         }
 
         for artifact in &self.artifacts {
@@ -245,14 +258,7 @@ impl ProjectManifest {
             // Project archive paths are normalized to forward-slash relative paths.
             // Reject platform-specific roots, drive prefixes, traversal and control chars
             // before any later filesystem adapter resolves the path.
-            let unsafe_path = path.starts_with('/')
-                || path.contains('\\')
-                || path.contains(':')
-                || path.chars().any(char::is_control)
-                || path
-                    .split('/')
-                    .any(|part| part.is_empty() || part == "." || part == "..");
-            if unsafe_path {
+            if !is_safe_relative_path(path) {
                 return Err(ProjectValidationError::UnsafeArtifactPath(path.to_string()));
             }
             for source in &artifact.source_refs {
@@ -310,6 +316,27 @@ impl RuntimeCapabilities {
     }
 }
 
+/// A single path segment (no separators, no traversal, no control characters).
+fn is_safe_path_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment != "."
+        && segment != ".."
+        && !segment.contains('/')
+        && !segment.contains('\\')
+        && !segment.contains(':')
+        && !segment.chars().any(char::is_control)
+}
+
+/// A forward-slash relative path whose every segment is safe.
+fn is_safe_relative_path(path: &str) -> bool {
+    !path.is_empty()
+        && !path.starts_with('/')
+        && !path.contains('\\')
+        && !path.contains(':')
+        && !path.chars().any(char::is_control)
+        && path.split('/').all(is_safe_path_segment)
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ProjectValidationError {
     #[error("unsupported project schema version: {0}")]
@@ -326,6 +353,8 @@ pub enum ProjectValidationError {
     EmptyArtifactPath(String),
     #[error("artifact path is unsafe: {0}")]
     UnsafeArtifactPath(String),
+    #[error("capture ID or file name is unsafe: {0}")]
+    UnsafeCapturePath(String),
     #[error(
         "artifact {artifact_id} declares kind {artifact_kind:?} but its details are for {details_kind:?}"
     )]
@@ -443,5 +472,68 @@ mod tests {
             manifest.validate(),
             Err(ProjectValidationError::UnsafeArtifactPath(_))
         ));
+    }
+
+    #[test]
+    fn rejects_capture_file_name_traversal() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.captures.push(CaptureAsset {
+            id: "capture-1".into(),
+            file_name: "../../../etc/passwd".into(),
+            media_type: "image/jpeg".into(),
+            size_bytes: 100,
+            content_hash: None,
+        });
+        assert_eq!(
+            manifest.validate(),
+            Err(ProjectValidationError::UnsafeCapturePath(
+                "../../../etc/passwd".into()
+            ))
+        );
+    }
+
+    #[test]
+    fn rejects_capture_id_traversal() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.captures.push(CaptureAsset {
+            id: "../escape".into(),
+            file_name: "photo.jpg".into(),
+            media_type: "image/jpeg".into(),
+            size_bytes: 100,
+            content_hash: None,
+        });
+        assert!(matches!(
+            manifest.validate(),
+            Err(ProjectValidationError::UnsafeCapturePath(_))
+        ));
+    }
+
+    #[test]
+    fn rejects_empty_capture_file_name() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.captures.push(CaptureAsset {
+            id: "capture-1".into(),
+            file_name: "  ".into(),
+            media_type: "image/jpeg".into(),
+            size_bytes: 100,
+            content_hash: None,
+        });
+        assert!(matches!(
+            manifest.validate(),
+            Err(ProjectValidationError::UnsafeCapturePath(_))
+        ));
+    }
+
+    #[test]
+    fn accepts_valid_capture_paths() {
+        let mut manifest = ProjectManifest::new("project-1", "Test project", "unix:1");
+        manifest.captures.push(CaptureAsset {
+            id: "capture-1".into(),
+            file_name: "photo.jpg".into(),
+            media_type: "image/jpeg".into(),
+            size_bytes: 100,
+            content_hash: None,
+        });
+        assert_eq!(manifest.validate(), Ok(()));
     }
 }

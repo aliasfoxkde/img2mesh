@@ -26,6 +26,24 @@ struct ReliefDownload {
     triangles: usize,
 }
 
+/// Reduce a user-supplied file name to a single safe path segment.
+///
+/// Strips directory components and characters that are unsafe in project
+/// manifest paths (separators, control characters, `:`). Returns `None` when
+/// nothing safe remains, so callers can fall back to a generated name.
+fn sanitize_file_name(name: Option<&String>) -> Option<String> {
+    let name = name?.trim();
+    let base = name.rsplit(['/', '\\']).next()?.trim();
+    let cleaned: String = base
+        .chars()
+        .filter(|c| !c.is_control() && *c != ':')
+        .collect();
+    if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+        return None;
+    }
+    Some(cleaned)
+}
+
 /// Load raw model bytes into the viewer, detecting the artifact family.
 ///
 /// Mesh formats (GLB/OBJ/STL) go through the mesh loader; PLY files carrying
@@ -581,9 +599,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     .enumerate()
                     .map(|(i, img)| img2mesh_core::CaptureAsset {
                         id: format!("capture-{}", img.content_hash),
-                        file_name: names
-                            .get(i)
-                            .cloned()
+                        // File names become manifest path segments; strip any
+                        // directory components and unsafe characters so the
+                        // manifest always validates and exports safely.
+                        file_name: sanitize_file_name(names.get(i))
                             .unwrap_or_else(|| format!("image_{i}")),
                         media_type: match img.format {
                             img2mesh_core::image_decode::ImageFormatKind::Jpeg => "image/jpeg",
@@ -602,10 +621,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 .iter()
                 .enumerate()
                 .map(|(i, img)| {
-                    let file_name = names
-                        .get(i)
-                        .cloned()
-                        .unwrap_or_else(|| format!("image_{i}"));
+                    let file_name =
+                        sanitize_file_name(names.get(i)).unwrap_or_else(|| format!("image_{i}"));
                     (file_name, img.original_bytes.clone())
                 })
                 .collect();
