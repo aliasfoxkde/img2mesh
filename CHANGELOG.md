@@ -4,6 +4,7 @@ This project has not shipped an application release.
 
 ## Unreleased — Foundation
 
+- CLI job management: new `img2mesh jobs` command group (`submit`, `list`, `status`, `cancel`, `artifact`) operating on the shared durable job store (`IMG2MESH_JOBS_DIR`) alongside the HTTP API server, MCP tools and the dedicated worker process; `--json` machine-readable output on submit/list/status. Three integration tests cover the submit→worker→artifact round trip, queued-job cancellation and error paths (19 CLI tests total).
 - CLI quality hill climb: every subcommand `--help` now carries copy-pasteable examples, root `--help` documents the typical reconstruction pipeline, `sfm` is accepted as an alias of the kebab-cased `sf-m`, `init` reports a missing output directory with a `mkdir -p` hint, `mesh-generation` validates `--method` before reading the point cloud, and `capture-qa`/`sfm`/`bench`/`validate-splat` accept `--json` for machine-readable stdout. Added 16 integration tests (`crates/cli/tests/cli.rs`) that drive the compiled binary end to end. New success-metrics framework and baseline audit in `docs/planning/CLI-QUALITY-METRICS.md`; README and `docs/development/CLI-API-MCP.md` stale CLI claims corrected.
 - Establish product definition, requirements, architecture and delivery model.
 - Define meshes, point clouds and Gaussian splats as first-class outputs.

@@ -25,11 +25,16 @@ img2mesh fit-transform --gcps <gcps.json> [--type affine|helmert] [--source-crs-
 img2mesh validate-model-package <manifest.json> --package-dir <dir> [--strict]
 img2mesh bench [--fixtures examples] [--iterations 100] [--output bench_report.json] [--json]
 img2mesh worker [--tick-ms 50]
+img2mesh jobs submit --kind relief (--params JSON | --params-file FILE) [--json]
+img2mesh jobs list [--state queued|running|completed|failed|cancelled] [--json]
+img2mesh jobs status <job-id> [--json]
+img2mesh jobs cancel <job-id>
+img2mesh jobs artifact <job-id> --output FILE
 ```
 
 `capture-qa`, `sfm`, `bench` and `validate-splat` accept `--json` to print the full report as JSON on stdout (the file report is still written); every subcommand `--help` carries copy-pasteable examples. `sfm` is an alias of the kebab-cased `sf-m`.
 
-Future commands should cover project migration, job status/cancel/resume, cloud/mesh/splat operations, image-to-3D and export. Preserve stable exit codes, structured progress, explicit overwrite behavior, bounded memory and no implicit network use.
+Future commands should cover project migration, job resume, cloud/mesh/splat operations, image-to-3D and export. Preserve stable exit codes, structured progress, explicit overwrite behavior, bounded memory and no implicit network use.
 
 ## HTTP API
 

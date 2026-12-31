@@ -16,7 +16,7 @@ use img2mesh_core::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
         compute_gcp_residuals, fit_transform_parameters, transform_point_cloud, validate_crs,
     },
-    jobs::{JobQueue, execute_job},
+    jobs::{JobQueue, JobState, execute_job},
     mesh_generation::generate_mesh,
     reconstruction::{
         CaptureQaSettings, DensePointCloud, DenseReconstructionSettings, FeatureExtractionSettings,
@@ -270,6 +270,102 @@ enum Command {
         #[arg(long, default_value_t = 50)]
         tick_ms: u64,
     },
+    /// Manage durable reconstruction jobs in the shared job store.
+    Jobs {
+        #[command(subcommand)]
+        jobs: JobsCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum JobsCommand {
+    /// Submit a job (for example a relief extrusion) to the shared job store.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs submit --kind relief --params-file params.json\n  \
+            img2mesh jobs submit --kind relief --params '{\"mask\":{\"width\":1,\"height\":1,\"pixels\":[true]},\"depth\":0.5}'")]
+    Submit {
+        /// Job kind: relief.
+        #[arg(long)]
+        kind: String,
+        /// Inline JSON parameters.
+        #[arg(long, conflicts_with = "params_file")]
+        params: Option<String>,
+        /// JSON file containing the parameters.
+        #[arg(long, conflicts_with = "params")]
+        params_file: Option<PathBuf>,
+        /// Print the queued job record as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// List jobs in the shared job store, newest first.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs list\n  \
+            img2mesh jobs list --state queued --json")]
+    List {
+        /// Filter by state: queued, running, completed, failed or cancelled.
+        #[arg(long)]
+        state: Option<String>,
+        /// Print the job list as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show one job's state, progress and artifact reference.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs status <job-id>")]
+    Status {
+        /// Job ID.
+        #[arg(value_name = "JOB_ID")]
+        id: String,
+        /// Print the job record as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Request cancellation of a queued or running job.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs cancel <job-id>")]
+    Cancel {
+        /// Job ID.
+        #[arg(value_name = "JOB_ID")]
+        id: String,
+    },
+    /// Write a completed job's artifact to a file.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs artifact <job-id> --output relief.obj")]
+    Artifact {
+        /// Job ID.
+        #[arg(value_name = "JOB_ID")]
+        id: String,
+        /// Output path; the artifact format is reported on stdout.
+        #[arg(long)]
+        output: PathBuf,
+    },
+}
+
+fn jobs_dir() -> PathBuf {
+    PathBuf::from(std::env::var("IMG2MESH_JOBS_DIR").unwrap_or_else(|_| "jobs".to_string()))
+}
+
+fn job_state_name(state: &JobState) -> &'static str {
+    match state {
+        JobState::Queued => "queued",
+        JobState::Running => "running",
+        JobState::Completed => "completed",
+        JobState::Failed => "failed",
+        JobState::Cancelled => "cancelled",
+    }
+}
+
+fn parse_state_filter(name: &str) -> Result<JobState> {
+    match name {
+        "queued" => Ok(JobState::Queued),
+        "running" => Ok(JobState::Running),
+        "completed" => Ok(JobState::Completed),
+        "failed" => Ok(JobState::Failed),
+        "cancelled" => Ok(JobState::Cancelled),
+        other => bail!(
+            "unknown job state '{other}' (expected queued, running, completed, failed or cancelled)"
+        ),
+    }
 }
 
 /// Load decodable images from a directory, sorted by file name.
@@ -822,9 +918,7 @@ fn main() -> Result<()> {
             println!("Fitted transform written to {}", output.display());
         }
         Command::Worker { tick_ms } => {
-            let jobs_dir = PathBuf::from(
-                std::env::var("IMG2MESH_JOBS_DIR").unwrap_or_else(|_| "jobs".to_string()),
-            );
+            let jobs_dir = jobs_dir();
             let queue = JobQueue::open(jobs_dir.clone())
                 .with_context(|| format!("could not open job store {}", jobs_dir.display()))?;
             eprintln!(
@@ -857,6 +951,139 @@ fn main() -> Result<()> {
                 }
             }
         }
+        Command::Jobs { jobs } => match jobs {
+            JobsCommand::Submit {
+                kind,
+                params,
+                params_file,
+                json,
+            } => {
+                let params_value = match (params, params_file) {
+                    (Some(text), None) => serde_json::from_str::<serde_json::Value>(&text)
+                        .context("--params is not valid JSON")?,
+                    (None, Some(path)) => {
+                        let text = fs::read_to_string(&path)
+                            .with_context(|| format!("could not read {}", path.display()))?;
+                        serde_json::from_str::<serde_json::Value>(&text)
+                            .with_context(|| format!("{} is not valid JSON", path.display()))?
+                    }
+                    (None, None) => bail!("provide --params or --params-file"),
+                    (Some(_), Some(_)) => unreachable!("clap rejects conflicting flags"),
+                };
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let record = queue.submit(&kind, params_value)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&record)?);
+                } else {
+                    println!(
+                        "Submitted job {} (kind: {}, state: {})",
+                        record.id,
+                        record.kind,
+                        job_state_name(&record.state)
+                    );
+                }
+            }
+            JobsCommand::List { state, json } => {
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let filter = match &state {
+                    Some(name) => Some(parse_state_filter(name)?),
+                    None => None,
+                };
+                let mut records = queue.list()?;
+                if let Some(filter) = filter {
+                    records.retain(|record| record.state == filter);
+                }
+                records.reverse(); // newest first
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&records)?);
+                } else if records.is_empty() {
+                    println!("No jobs found.");
+                } else {
+                    for record in &records {
+                        println!(
+                            "{}  {:<9}  {:<12}  progress {:.0}%{}",
+                            record.id,
+                            job_state_name(&record.state),
+                            record.kind,
+                            record.progress * 100.0,
+                            record
+                                .error
+                                .as_deref()
+                                .map(|error| format!("  error: {error}"))
+                                .unwrap_or_default()
+                        );
+                    }
+                }
+            }
+            JobsCommand::Status { id, json } => {
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let record = queue
+                    .status(&id)
+                    .with_context(|| format!("job {id} not found"))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&record)?);
+                } else {
+                    println!("Job {}", record.id);
+                    println!("  kind:     {}", record.kind);
+                    println!("  state:    {}", job_state_name(&record.state));
+                    println!("  progress: {:.0}%", record.progress * 100.0);
+                    if record.cancel_requested {
+                        println!("  cancel requested: yes");
+                    }
+                    if let Some(error) = &record.error {
+                        println!("  error:    {error}");
+                    }
+                    if let Some(format) = &record.artifact_format {
+                        println!(
+                            "  artifact: {} ({})",
+                            record.artifact_path.as_deref().unwrap_or("?"),
+                            format
+                        );
+                    }
+                }
+            }
+            JobsCommand::Cancel { id } => {
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let record = queue
+                    .request_cancel(&id)
+                    .with_context(|| format!("could not cancel job {id}"))?;
+                println!(
+                    "Cancellation requested for job {} (state: {})",
+                    record.id,
+                    job_state_name(&record.state)
+                );
+            }
+            JobsCommand::Artifact { id, output } => {
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let (format, contents) = queue
+                    .read_artifact(&id)
+                    .with_context(|| format!("could not read artifact for job {id}"))?;
+                if let Some(parent) = output
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .filter(|parent| !parent.is_dir())
+                {
+                    bail!(
+                        "output directory does not exist: {} (create it first, e.g. mkdir -p {})",
+                        parent.display(),
+                        parent.display()
+                    );
+                }
+                fs::write(&output, &contents)
+                    .with_context(|| format!("could not write {}", output.display()))?;
+                println!(
+                    "Wrote {} bytes ({} artifact) to {}",
+                    contents.len(),
+                    format,
+                    output.display()
+                );
+            }
+        },
     }
     Ok(())
 }

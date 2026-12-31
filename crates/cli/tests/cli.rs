@@ -441,6 +441,179 @@ fn json_flag_emits_machine_readable_output() {
     fs::remove_dir_all(&dir).ok();
 }
 
+fn run_in_with_jobs_dir(dir: &Path, jobs: &Path, args: &[&str]) -> Output {
+    Command::new(binary())
+        .args(args)
+        .current_dir(dir)
+        .env("IMG2MESH_JOBS_DIR", jobs.to_str().unwrap())
+        .output()
+        .expect("failed to spawn img2mesh")
+}
+
+#[test]
+fn jobs_submit_list_status_and_artifact_round_trip() {
+    let dir = temp_dir("jobs-round-trip");
+    let jobs = dir.join("jobs");
+    let params = r#"{"mask":{"width":1,"height":1,"pixels":[true]},"depth":0.5}"#;
+    let submit = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs", "submit", "--kind", "relief", "--params", params, "--json",
+        ],
+    );
+    assert!(submit.status.success(), "{}", stderr_of(&submit));
+    let record: serde_json::Value = serde_json::from_str(&stdout_of(&submit)).unwrap();
+    let id = record["id"].as_str().expect("job id").to_string();
+    assert_eq!(record["state"].as_str(), Some("queued"));
+    assert_eq!(record["kind"].as_str(), Some("relief"));
+
+    let list = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "list", "--json"]);
+    assert!(list.status.success(), "{}", stderr_of(&list));
+    let listed: Vec<serde_json::Value> = serde_json::from_str(&stdout_of(&list)).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["id"].as_str(), Some(id.as_str()));
+
+    let status = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
+    assert!(status.status.success(), "{}", stderr_of(&status));
+    let status_value: serde_json::Value = serde_json::from_str(&stdout_of(&status)).unwrap();
+    assert_eq!(status_value["state"].as_str(), Some("queued"));
+
+    // A worker executes the job; then the artifact is retrievable.
+    let mut worker = Command::new(binary())
+        .args(["worker", "--tick-ms", "20"])
+        .current_dir(&dir)
+        .env("IMG2MESH_JOBS_DIR", jobs.to_str().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let completed = loop {
+        let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
+        let value: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+        if value["state"].as_str() == Some("completed") {
+            break true;
+        }
+        if std::time::Instant::now() > deadline {
+            break false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    worker.kill().ok();
+    worker.wait().ok();
+    assert!(completed, "job did not complete in time");
+
+    let artifact_out = dir.join("relief.obj");
+    let artifact = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs",
+            "artifact",
+            &id,
+            "--output",
+            artifact_out.to_str().unwrap(),
+        ],
+    );
+    assert!(artifact.status.success(), "{}", stderr_of(&artifact));
+    let contents = fs::read_to_string(&artifact_out).unwrap();
+    assert!(
+        contents.contains("v "),
+        "artifact is not an OBJ: {contents}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn jobs_cancel_queued_job_and_reject_unknown_state() {
+    let dir = temp_dir("jobs-cancel");
+    let jobs = dir.join("jobs");
+    let params = r#"{"mask":{"width":1,"height":1,"pixels":[true]},"depth":0.5}"#;
+    let submit = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs", "submit", "--kind", "relief", "--params", params, "--json",
+        ],
+    );
+    assert!(submit.status.success(), "{}", stderr_of(&submit));
+    let record: serde_json::Value = serde_json::from_str(&stdout_of(&submit)).unwrap();
+    let id = record["id"].as_str().expect("job id").to_string();
+
+    let cancel = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "cancel", &id]);
+    assert!(cancel.status.success(), "{}", stderr_of(&cancel));
+    assert!(stdout_of(&cancel).contains("Cancellation requested"));
+
+    // The worker marks the cancelled job cancelled without executing it.
+    let mut worker = Command::new(binary())
+        .args(["worker", "--tick-ms", "20"])
+        .current_dir(&dir)
+        .env("IMG2MESH_JOBS_DIR", jobs.to_str().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let state = loop {
+        let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
+        let value: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
+        let state = value["state"].as_str().unwrap_or_default().to_string();
+        if state == "cancelled" {
+            break state;
+        }
+        if std::time::Instant::now() > deadline {
+            break state;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    worker.kill().ok();
+    worker.wait().ok();
+    assert_eq!(state, "cancelled");
+
+    let bad_state = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "list", "--state", "bogus"]);
+    assert!(!bad_state.status.success());
+    assert!(stderr_of(&bad_state).contains("unknown job state 'bogus'"));
+
+    let missing = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", "no-such-job"]);
+    assert!(!missing.status.success());
+    assert!(stderr_of(&missing).contains("no-such-job"));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn jobs_submit_requires_params_and_rejects_bad_json() {
+    let dir = temp_dir("jobs-submit-errors");
+    let jobs = dir.join("jobs");
+    let missing = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "submit", "--kind", "relief"]);
+    assert!(!missing.status.success());
+    assert!(stderr_of(&missing).contains("provide --params or --params-file"));
+
+    let bad = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs",
+            "submit",
+            "--kind",
+            "relief",
+            "--params",
+            "{not json",
+        ],
+    );
+    assert!(!bad.status.success());
+    assert!(stderr_of(&bad).contains("not valid JSON"));
+
+    let unknown_kind = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &["jobs", "submit", "--kind", "nope", "--params", "{}"],
+    );
+    assert!(!unknown_kind.status.success());
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn worker_starts_and_reports_jobs_dir() {
     let dir = temp_dir("worker");
