@@ -80,6 +80,9 @@ pub enum JobError {
     /// Cancellation is only possible while queued or running.
     #[error("cannot cancel job in state {0:?}")]
     CancelNotPossible(JobState),
+    /// Resumption is only possible for failed or cancelled jobs.
+    #[error("cannot resume job in state {0:?}")]
+    ResumeNotPossible(JobState),
     /// Storage or serialization failure.
     #[error("job store failure: {0}")]
     Store(String),
@@ -126,9 +129,27 @@ fn persist_record(jobs_dir: &Path, record: &JobRecord) -> Result<()> {
 
 fn read_record(jobs_dir: &Path, id: &str) -> Result<JobRecord> {
     let path = record_path(jobs_dir, id);
-    let contents = fs::read_to_string(&path).map_err(|_| JobError::UnknownJob(id.to_string()))?;
-    serde_json::from_str(&contents)
-        .map_err(|error| JobError::Store(format!("invalid job record {id}: {error}")))
+    // A concurrent writer may briefly expose an empty or partially written
+    // file even with atomic rename; retry a few times before giving up.
+    let mut last_error = None;
+    for attempt in 0..5 {
+        match fs::read_to_string(&path) {
+            Ok(contents) => match serde_json::from_str::<JobRecord>(&contents) {
+                Ok(record) => return Ok(record),
+                Err(error) => last_error = Some(error),
+            },
+            Err(_) => return Err(JobError::UnknownJob(id.to_string())),
+        }
+        if attempt < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+    Err(JobError::Store(format!(
+        "invalid job record {id}: {}",
+        last_error
+            .map(|error| error.to_string())
+            .unwrap_or_default()
+    )))
 }
 
 /// In-process job queue backed by a JSON directory store.
@@ -283,6 +304,29 @@ impl JobQueue {
                 Ok(record)
             }
             state => Err(JobError::CancelNotPossible(state)),
+        }
+    }
+
+    /// Re-queue a failed or cancelled job for another execution attempt.
+    ///
+    /// The record keeps its ID, kind and parameters; progress, error and any
+    /// stale artifact reference are cleared so a worker can claim it again.
+    /// Queued, running and completed jobs cannot be resumed.
+    pub fn resume(&self, id: &str) -> Result<JobRecord> {
+        let mut record = read_record(&self.jobs_dir, id)?;
+        match record.state {
+            JobState::Failed | JobState::Cancelled => {
+                record.state = JobState::Queued;
+                record.progress = 0.0;
+                record.cancel_requested = false;
+                record.error = None;
+                record.artifact_path = None;
+                record.artifact_format = None;
+                record.updated_unix_ms = now_unix_ms();
+                persist_record(&self.jobs_dir, &record)?;
+                Ok(record)
+            }
+            state => Err(JobError::ResumeNotPossible(state)),
         }
     }
 
@@ -579,6 +623,63 @@ mod tests {
         assert!(matches!(
             error,
             JobError::CancelNotPossible(JobState::Completed)
+        ));
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn resume_failed_job_requeues_and_reruns() {
+        let dir = temp_jobs_dir("resume-failed");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        queue.claim_next().unwrap().unwrap();
+        queue.fail(&record.id, "synthetic failure").unwrap();
+        let resumed = queue.resume(&record.id).unwrap();
+        assert_eq!(resumed.state, JobState::Queued);
+        assert_eq!(resumed.progress, 0.0);
+        assert!(resumed.error.is_none());
+        // The re-queued job is claimable and executes successfully.
+        let claimed = queue.claim_next().unwrap().expect("re-claimed");
+        assert_eq!(claimed.id, record.id);
+        let (format, contents) = execute_job(&claimed).unwrap();
+        let completed = queue.complete(&record.id, &format, &contents).unwrap();
+        assert_eq!(completed.state, JobState::Completed);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn resume_cancelled_job_clears_cancel_flag() {
+        let dir = temp_jobs_dir("resume-cancelled");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        queue.request_cancel(&record.id).unwrap();
+        assert!(queue.claim_next().unwrap().is_none());
+        let resumed = queue.resume(&record.id).unwrap();
+        assert_eq!(resumed.state, JobState::Queued);
+        assert!(!resumed.cancel_requested);
+        // Without the stale cancel flag the worker executes it.
+        let claimed = queue.claim_next().unwrap().expect("re-claimed");
+        assert_eq!(claimed.id, record.id);
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn resume_completed_or_queued_job_rejected() {
+        let dir = temp_jobs_dir("resume-reject");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let queued = queue.submit("relief", relief_params()).unwrap();
+        let error = queue.resume(&queued.id).unwrap_err();
+        assert!(matches!(
+            error,
+            JobError::ResumeNotPossible(JobState::Queued)
+        ));
+        let claimed = queue.claim_next().unwrap().unwrap();
+        let (format, contents) = execute_job(&claimed).unwrap();
+        queue.complete(&queued.id, &format, &contents).unwrap();
+        let error = queue.resume(&queued.id).unwrap_err();
+        assert!(matches!(
+            error,
+            JobError::ResumeNotPossible(JobState::Completed)
         ));
         cleanup(&dir);
     }

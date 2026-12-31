@@ -591,6 +591,84 @@ fn jobs_cancel_queued_job_and_reject_unknown_state() {
 }
 
 #[test]
+fn jobs_resume_requeues_cancelled_job() {
+    let dir = temp_dir("jobs-resume");
+    let jobs = dir.join("jobs");
+    let params = r#"{"mask":{"width":1,"height":1,"pixels":[true]},"depth":0.5}"#;
+    let submit = run_in_with_jobs_dir(
+        &dir,
+        &jobs,
+        &[
+            "jobs", "submit", "--kind", "relief", "--params", params, "--json",
+        ],
+    );
+    assert!(submit.status.success(), "{}", stderr_of(&submit));
+    let record: serde_json::Value = serde_json::from_str(&stdout_of(&submit)).unwrap();
+    let id = record["id"].as_str().expect("job id").to_string();
+
+    // Cancel; a worker marks the job cancelled at its next claim.
+    let cancel = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "cancel", &id]);
+    assert!(cancel.status.success(), "{}", stderr_of(&cancel));
+    let mut worker = Command::new(binary())
+        .args(["worker", "--tick-ms", "20"])
+        .current_dir(&dir)
+        .env("IMG2MESH_JOBS_DIR", jobs.to_str().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let state = loop {
+        let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
+        let state = serde_json::from_str::<serde_json::Value>(&stdout_of(&out))
+            .ok()
+            .and_then(|value| value["state"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        if state == "cancelled" {
+            break state;
+        }
+        if std::time::Instant::now() > deadline {
+            break state;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    assert_eq!(state, "cancelled");
+
+    // Resume: the job returns to queued with the cancel flag cleared.
+    let resume = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "resume", &id, "--json"]);
+    assert!(resume.status.success(), "{}", stderr_of(&resume));
+    let resumed: serde_json::Value = serde_json::from_str(&stdout_of(&resume)).unwrap();
+    assert_eq!(resumed["state"].as_str(), Some("queued"));
+    assert_eq!(resumed["cancel_requested"].as_bool(), Some(false));
+
+    // Resuming a queued job is rejected.
+    let again = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "resume", &id]);
+    assert!(!again.status.success());
+    assert!(stderr_of(&again).contains("could not resume job"));
+
+    // The worker executes the resumed job.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let state = loop {
+        let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
+        let state = serde_json::from_str::<serde_json::Value>(&stdout_of(&out))
+            .ok()
+            .and_then(|value| value["state"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        if state == "completed" {
+            break state;
+        }
+        if std::time::Instant::now() > deadline {
+            break state;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    worker.kill().ok();
+    worker.wait().ok();
+    assert_eq!(state, "completed", "resumed job did not complete");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn jobs_submit_requires_params_and_rejects_bad_json() {
     let dir = temp_dir("jobs-submit-errors");
     let jobs = dir.join("jobs");

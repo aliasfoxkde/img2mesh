@@ -80,6 +80,10 @@ fn job_error_response(error: JobError) -> (StatusCode, String) {
             StatusCode::CONFLICT,
             format!("cannot cancel job in state {}", state_label(state)),
         ),
+        JobError::ResumeNotPossible(state) => (
+            StatusCode::CONFLICT,
+            format!("cannot resume job in state {}", state_label(state)),
+        ),
         JobError::Store(message) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("job store failure: {message}"),

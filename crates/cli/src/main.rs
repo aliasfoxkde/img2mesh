@@ -328,6 +328,17 @@ enum JobsCommand {
         #[arg(value_name = "JOB_ID")]
         id: String,
     },
+    /// Re-queue a failed or cancelled job for another execution attempt.
+    #[command(after_help = "Examples:\n  \
+            img2mesh jobs resume <job-id>")]
+    Resume {
+        /// Job ID.
+        #[arg(value_name = "JOB_ID")]
+        id: String,
+        /// Print the resumed job record as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a completed job's artifact to a file.
     #[command(after_help = "Examples:\n  \
             img2mesh jobs artifact <job-id> --output relief.obj")]
@@ -1056,6 +1067,22 @@ fn main() -> Result<()> {
                     record.id,
                     job_state_name(&record.state)
                 );
+            }
+            JobsCommand::Resume { id, json } => {
+                let queue =
+                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let record = queue
+                    .resume(&id)
+                    .with_context(|| format!("could not resume job {id}"))?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&record)?);
+                } else {
+                    println!(
+                        "Resumed job {} (state: {})",
+                        record.id,
+                        job_state_name(&record.state)
+                    );
+                }
             }
             JobsCommand::Artifact { id, output } => {
                 let queue =
