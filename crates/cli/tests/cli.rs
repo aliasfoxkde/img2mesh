@@ -1,0 +1,466 @@
+//! End-to-end tests that drive the compiled `img2mesh` binary.
+//!
+//! Every test runs the real executable in a fresh temporary directory so the
+//! CLI surface (argument parsing, dispatch, error paths, output files) is
+//! covered without mocking.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+fn binary() -> &'static Path {
+    // Cargo sets CARGO_BIN_EXE_<name> for integration tests of a bin target.
+    Path::new(env!("CARGO_BIN_EXE_img2mesh"))
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "img2mesh-cli-test-{name}-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn run(args: &[&str]) -> Output {
+    Command::new(binary())
+        .args(args)
+        .output()
+        .expect("failed to spawn img2mesh")
+}
+
+fn run_in(dir: &Path, args: &[&str]) -> Output {
+    Command::new(binary())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("failed to spawn img2mesh")
+}
+
+fn stdout_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr_of(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+fn fixtures_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../examples")
+        .canonicalize()
+        .expect("examples directory")
+}
+
+#[test]
+fn help_lists_every_subcommand_with_examples() {
+    let output = run(&["--help"]);
+    assert!(output.status.success());
+    let help = stdout_of(&output);
+    for command in [
+        "capabilities",
+        "init",
+        "validate",
+        "relief",
+        "capture-qa",
+        "sf-m",
+        "dense-reconstruction",
+        "mesh-generation",
+        "export-artifact",
+        "validate-splat",
+        "validate-crs",
+        "georeference",
+        "fit-transform",
+        "validate-model-package",
+        "bench",
+        "worker",
+    ] {
+        assert!(help.contains(command), "root help missing {command}");
+    }
+    assert!(help.contains("Typical reconstruction pipeline"));
+
+    let sub = run(&["relief", "--help"]);
+    assert!(sub.status.success());
+    assert!(
+        stdout_of(&sub).contains("Examples:"),
+        "subcommand help should carry examples"
+    );
+}
+
+#[test]
+fn sfm_alias_resolves() {
+    let output = run(&["sfm", "--help"]);
+    assert!(
+        output.status.success(),
+        "sfm alias rejected: {}",
+        stderr_of(&output)
+    );
+}
+
+#[test]
+fn capabilities_reports_output_kinds() {
+    let output = run(&["capabilities"]);
+    assert!(output.status.success());
+    let value: serde_json::Value = serde_json::from_str(&stdout_of(&output)).unwrap();
+    let kinds = value["output_kinds"].as_array().unwrap();
+    assert!(kinds.contains(&serde_json::json!("mesh")));
+    assert!(kinds.contains(&serde_json::json!("point_cloud")));
+    assert!(kinds.contains(&serde_json::json!("gaussian_splat")));
+}
+
+#[test]
+fn init_then_validate_round_trip() {
+    let dir = temp_dir("init-validate");
+    let created = run_in(
+        &dir,
+        &["init", "--name", "Test project", "--output", "project.json"],
+    );
+    assert!(created.status.success(), "{}", stderr_of(&created));
+    assert!(stdout_of(&created).contains("Created"));
+
+    let validated = run_in(&dir, &["validate", "project.json"]);
+    assert!(validated.status.success(), "{}", stderr_of(&validated));
+    assert!(stdout_of(&validated).contains("Test project"));
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn init_into_missing_directory_fails_with_hint() {
+    let dir = temp_dir("init-missing-dir");
+    let output = run_in(
+        &dir,
+        &[
+            "init",
+            "--name",
+            "X",
+            "--output",
+            "no-such-dir/project.json",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("output directory does not exist"),
+        "unexpected error: {stderr}"
+    );
+    assert!(
+        stderr.contains("mkdir -p"),
+        "error should suggest mkdir: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn validate_rejects_malformed_json() {
+    let dir = temp_dir("validate-bad");
+    let bad = dir.join("bad.json");
+    fs::write(&bad, "not json").unwrap();
+    let output = run(&["validate", bad.to_str().unwrap()]);
+    assert!(!output.status.success());
+    assert!(stderr_of(&output).contains("invalid JSON"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn relief_writes_deterministic_obj() {
+    let dir = temp_dir("relief");
+    let mask = fixtures_root().join("masks/rounded-object.json");
+    let first = dir.join("relief-1.obj");
+    let second = dir.join("relief-2.obj");
+    let a = run_in(
+        &dir,
+        &[
+            "relief",
+            "--mask",
+            mask.to_str().unwrap(),
+            "--depth",
+            "0.2",
+            "--output",
+            first.to_str().unwrap(),
+        ],
+    );
+    assert!(a.status.success(), "{}", stderr_of(&a));
+    let b = run_in(
+        &dir,
+        &[
+            "relief",
+            "--mask",
+            mask.to_str().unwrap(),
+            "--depth",
+            "0.2",
+            "--output",
+            second.to_str().unwrap(),
+        ],
+    );
+    assert!(b.status.success());
+    assert_eq!(fs::read(&first).unwrap(), fs::read(&second).unwrap());
+    assert!(stdout_of(&a).contains("triangles"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn validate_splat_accepts_fixture_and_rejects_garbage() {
+    let fixture = fixtures_root().join("fixtures/splat-cluster.ply");
+    let ok = run(&["validate-splat", fixture.to_str().unwrap()]);
+    assert!(ok.status.success(), "{}", stderr_of(&ok));
+    assert!(stdout_of(&ok).contains("Splats:"));
+
+    let dir = temp_dir("splat-bad");
+    let bad = dir.join("bad.ply");
+    fs::write(&bad, b"ply\nnot a real splat header\n").unwrap();
+    let failed = run(&["validate-splat", bad.to_str().unwrap()]);
+    assert!(!failed.status.success());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn validate_crs_accepts_valid_and_rejects_unknown_type() {
+    let ok = run(&[
+        "validate-crs",
+        "--name",
+        "WGS 84",
+        "--epsg",
+        "4326",
+        "--crs-type",
+        "geographic",
+    ]);
+    assert!(ok.status.success(), "{}", stderr_of(&ok));
+
+    let bad = run(&["validate-crs", "--name", "X", "--crs-type", "bogus"]);
+    assert!(!bad.status.success());
+    let stderr = stderr_of(&bad);
+    assert!(stderr.contains("expected geographic, projected or local"));
+}
+
+#[test]
+fn mesh_generation_rejects_unknown_method_before_reading_cloud() {
+    let dir = temp_dir("mesh-bad-method");
+    let cloud = dir.join("cloud.json");
+    // A huge/invalid cloud must not be read when the method is wrong.
+    fs::write(&cloud, "{ broken").unwrap();
+    let output = run_in(
+        &dir,
+        &[
+            "mesh-generation",
+            "--point-cloud",
+            "cloud.json",
+            "--method",
+            "bogus",
+            "--output",
+            "mesh.obj",
+        ],
+    );
+    assert!(!output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("unknown surface reconstruction method"),
+        "method error should fire before file read: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn export_artifact_rejects_unknown_kind_and_format() {
+    let dir = temp_dir("export-bad");
+    let cloud = dir.join("cloud.json");
+    fs::write(
+        &cloud,
+        r#"{"coordinate_frame":"f","positions":[[0.0,0.0,0.0]],"colors":[[1.0,1.0,1.0]],"normals":[[0.0,0.0,1.0]],"confidence":[1.0]}"#,
+    )
+    .unwrap();
+    let bad_kind = run_in(
+        &dir,
+        &[
+            "export-artifact",
+            "--input",
+            "cloud.json",
+            "--kind",
+            "splat",
+            "--format",
+            "ply",
+            "--output",
+            "out.ply",
+        ],
+    );
+    assert!(!bad_kind.status.success());
+    assert!(stderr_of(&bad_kind).contains("unknown artifact kind"));
+
+    let bad_format = run_in(
+        &dir,
+        &[
+            "export-artifact",
+            "--input",
+            "cloud.json",
+            "--kind",
+            "point-cloud",
+            "--format",
+            "las",
+            "--output",
+            "out.las",
+        ],
+    );
+    assert!(!bad_format.status.success());
+    assert!(stderr_of(&bad_format).contains("unsupported point-cloud format"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn bench_runs_over_checked_in_fixtures() {
+    let dir = temp_dir("bench");
+    let report = dir.join("bench.json");
+    let output = run_in(
+        &dir,
+        &[
+            "bench",
+            "--fixtures",
+            fixtures_root().to_str().unwrap(),
+            "--iterations",
+            "1",
+            "--output",
+            report.to_str().unwrap(),
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    let value: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&report).unwrap()).unwrap();
+    assert!(value["benchmarks"].as_array().unwrap().len() >= 5);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fit_transform_rejects_too_few_observations() {
+    let dir = temp_dir("fit-transform");
+    let gcps = dir.join("gcps.json");
+    fs::write(
+        &gcps,
+        r#"[{"gcp_id":"a","source_position":[0.0,0.0,0.0],"target_position":[0.0,0.0,0.0]}]"#,
+    )
+    .unwrap();
+    let output = run_in(
+        &dir,
+        &[
+            "fit-transform",
+            "--gcps",
+            "gcps.json",
+            "--output",
+            "fitted.json",
+        ],
+    );
+    assert!(!output.status.success());
+    assert!(stderr_of(&output).contains("at least 4 point pairs"));
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn georeference_round_trip_with_fitted_transform() {
+    let dir = temp_dir("georeference");
+    // Five exact GCPs so the affine fit has zero residual.
+    let gcps = dir.join("gcps.json");
+    // Affine 3D fit needs 4 non-coplanar pairs; use a tetrahedron mapping.
+    fs::write(
+        &gcps,
+        r#"[
+            {"gcp_id":"a","source_position":[0.0,0.0,0.0],"target_position":[10.0,20.0,30.0]},
+            {"gcp_id":"b","source_position":[1.0,0.0,0.0],"target_position":[11.0,20.0,30.0]},
+            {"gcp_id":"c","source_position":[0.0,1.0,0.0],"target_position":[10.0,21.0,30.0]},
+            {"gcp_id":"d","source_position":[0.0,0.0,1.0],"target_position":[10.0,20.0,31.0]},
+            {"gcp_id":"e","source_position":[0.5,0.5,0.5],"target_position":[10.5,20.5,30.5]}
+        ]"#,
+    )
+    .unwrap();
+    let fitted = run_in(
+        &dir,
+        &[
+            "fit-transform",
+            "--gcps",
+            "gcps.json",
+            "--type",
+            "affine",
+            "--output",
+            "fitted.json",
+        ],
+    );
+    assert!(fitted.status.success(), "{}", stderr_of(&fitted));
+    assert!(stdout_of(&fitted).contains("RMS 0.000000"));
+
+    let cloud = dir.join("cloud.xyz");
+    fs::write(&cloud, "0.0 0.0 0.0\n1.0 1.0 0.0\n").unwrap();
+    let geo = run_in(
+        &dir,
+        &[
+            "georeference",
+            "--input",
+            "cloud.xyz",
+            "--transform",
+            "fitted.json",
+            "--gcps",
+            "gcps.json",
+            "--output",
+            "geo.ply",
+        ],
+    );
+    assert!(geo.status.success(), "{}", stderr_of(&geo));
+    assert!(stdout_of(&geo).contains("Georeferenced 2 points"));
+    assert!(dir.join("geo.ply").exists());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn json_flag_emits_machine_readable_output() {
+    let dir = temp_dir("json-flag");
+    let fixture = fixtures_root().join("fixtures/splat-cluster.ply");
+    let splat = run(&["validate-splat", fixture.to_str().unwrap(), "--json"]);
+    assert!(splat.status.success(), "{}", stderr_of(&splat));
+    let value: serde_json::Value = serde_json::from_str(&stdout_of(&splat)).unwrap();
+    assert_eq!(value["valid"], serde_json::json!(true));
+    assert_eq!(value["splat_count"], serde_json::json!(8));
+
+    let bench = run_in(
+        &dir,
+        &[
+            "bench",
+            "--fixtures",
+            fixtures_root().to_str().unwrap(),
+            "--iterations",
+            "1",
+            "--output",
+            "bench.json",
+            "--json",
+        ],
+    );
+    assert!(bench.status.success(), "{}", stderr_of(&bench));
+    let value: serde_json::Value = serde_json::from_str(&stdout_of(&bench)).unwrap();
+    assert!(value["benchmarks"].as_array().unwrap().len() >= 5);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn worker_starts_and_reports_jobs_dir() {
+    let dir = temp_dir("worker");
+    let jobs = dir.join("jobs");
+    let mut child = Command::new(binary())
+        .args(["worker", "--tick-ms", "20"])
+        .current_dir(&dir)
+        .env("IMG2MESH_JOBS_DIR", jobs.to_str().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn worker");
+    // Give the worker a moment to start, then stop it.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    child.kill().expect("kill worker");
+    let output = child.wait_with_output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        stderr.contains("img2mesh worker running"),
+        "worker did not announce itself: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}

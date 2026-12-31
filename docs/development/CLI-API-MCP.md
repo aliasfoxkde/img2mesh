@@ -1,6 +1,6 @@
 # CLI, HTTP API and MCP
 
-These interfaces currently expose starter project/capability operations plus a durable job queue. Reconstruction commands and MCP job tools are planned.
+These interfaces expose project operations, the full reconstruction command set (capture QA, SfM, dense reconstruction, mesh generation, artifact export), georeferencing, validation and a durable job queue. MCP job tools are planned.
 
 ## CLI
 
@@ -14,7 +14,7 @@ img2mesh init --name "Project name" --output project.img2mesh.json
 img2mesh validate project.img2mesh.json
 img2mesh relief --mask examples/masks/rounded-object.json --depth 0.2 --output relief.obj
 img2mesh capture-qa --input <image-dir> --output capture_qa_report.json
-img2mesh sf-m --input <image-dir> --output sfm_result.json
+img2mesh sfm --input <image-dir> --output sfm_result.json   # alias: sf-m
 img2mesh dense-reconstruction --sfm-result sfm_result.json --input <image-dir> --output dense_cloud.json
 img2mesh mesh-generation --point-cloud dense_cloud.json --method poisson --output mesh.obj
 img2mesh export-artifact --input <path> --kind point-cloud|mesh --format ply|xyz|obj|stl --output <path>
@@ -23,9 +23,11 @@ img2mesh validate-crs --name <name> [--epsg <code>] --crs-type geographic|projec
 img2mesh georeference --input <cloud.ply|cloud.xyz|cloud.json> --transform <transform.json> [--gcps <gcps.json>] --output <out.ply|out.xyz|out.json>
 img2mesh fit-transform --gcps <gcps.json> [--type affine|helmert] [--source-crs-name <name>] [--source-epsg <code>] [--target-crs-name <name>] [--target-epsg <code>] --output <transform.json>
 img2mesh validate-model-package <manifest.json> --package-dir <dir> [--strict]
-img2mesh bench [--fixtures examples] [--iterations 100] [--output bench_report.json]
+img2mesh bench [--fixtures examples] [--iterations 100] [--output bench_report.json] [--json]
 img2mesh worker [--tick-ms 50]
 ```
+
+`capture-qa`, `sfm`, `bench` and `validate-splat` accept `--json` to print the full report as JSON on stdout (the file report is still written); every subcommand `--help` carries copy-pasteable examples. `sfm` is an alias of the kebab-cased `sf-m`.
 
 Future commands should cover project migration, job status/cancel/resume, cloud/mesh/splat operations, image-to-3D and export. Preserve stable exit codes, structured progress, explicit overwrite behavior, bounded memory and no implicit network use.
 

@@ -22,7 +22,7 @@ img2mesh is a browser-first toolkit for turning photographs into inspectable 3D 
 |---|---|
 | Rust workspace | Starter workspace with core, web, CLI, server and MCP packages |
 | Core domain | Versioned project manifest, capture/artifact records, three output kinds and validation |
-| CLI | `capabilities`, `init` and `validate` commands |
+| CLI | 16 commands: project init/validate, capture QA, SfM, dense reconstruction, mesh generation, artifact export, splat/CRS/model-package validation, georeferencing, benchmarks and job worker |
 | HTTP API | Loopback-only health and runtime-capability endpoints |
 | MCP | Capability discovery and project-manifest validation tools over stdio |
 | Browser UI | Leptos CSR landing page, docs navigation, Studio shell and file-selection previews |

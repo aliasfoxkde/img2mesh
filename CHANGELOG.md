@@ -4,6 +4,7 @@ This project has not shipped an application release.
 
 ## Unreleased — Foundation
 
+- CLI quality hill climb: every subcommand `--help` now carries copy-pasteable examples, root `--help` documents the typical reconstruction pipeline, `sfm` is accepted as an alias of the kebab-cased `sf-m`, `init` reports a missing output directory with a `mkdir -p` hint, `mesh-generation` validates `--method` before reading the point cloud, and `capture-qa`/`sfm`/`bench`/`validate-splat` accept `--json` for machine-readable stdout. Added 16 integration tests (`crates/cli/tests/cli.rs`) that drive the compiled binary end to end. New success-metrics framework and baseline audit in `docs/planning/CLI-QUALITY-METRICS.md`; README and `docs/development/CLI-API-MCP.md` stale CLI claims corrected.
 - Establish product definition, requirements, architecture and delivery model.
 - Define meshes, point clouds and Gaussian splats as first-class outputs.
 - Define deterministic 2.5D and AI-assisted single-image-to-3D paths.

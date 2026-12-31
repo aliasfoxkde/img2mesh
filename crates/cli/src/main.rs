@@ -33,7 +33,17 @@ use std::{
 #[command(
     name = "img2mesh",
     version,
-    about = "Browser-first 3D reconstruction toolkit"
+    about = "Browser-first 3D reconstruction toolkit",
+    long_about = "Browser-first 3D reconstruction toolkit.\n\n\
+        Turns photographs into inspectable 3D assets: triangle meshes, point clouds and\n\
+        Gaussian splats. Every command is non-interactive and scriptable; outputs are\n\
+        selected by flag or file extension and JSON reports are written to --output paths.\n\n\
+        Typical reconstruction pipeline:\n\
+          img2mesh capture-qa --input <images> --output qa.json\n\
+          img2mesh sfm --input <images> --output sfm.json\n\
+          img2mesh dense-reconstruction --sfm-result sfm.json --input <images> --output dense.json\n\
+          img2mesh mesh-generation --point-cloud dense.json --method poisson --output mesh.obj\n\
+          img2mesh export-artifact --input mesh.obj --kind mesh --format stl --output mesh.stl"
 )]
 struct Args {
     #[command(subcommand)]
@@ -45,6 +55,9 @@ enum Command {
     /// Print the capabilities exposed by this build.
     Capabilities,
     /// Create a new project manifest.
+    #[command(after_help = "Examples:\n  \
+            img2mesh init --name \"Survey flight 1\" --output project.img2mesh.json\n  \
+            img2mesh validate project.img2mesh.json")]
     Init {
         #[arg(long)]
         name: String,
@@ -57,6 +70,8 @@ enum Command {
         manifest: PathBuf,
     },
     /// Extrude a user-confirmed binary silhouette into a deterministic 2.5D OBJ relief.
+    #[command(after_help = "Examples:\n  \
+            img2mesh relief --mask examples/masks/rounded-object.json --depth 0.2 --output relief.obj")]
     Relief {
         /// JSON file containing width, height and row-major boolean pixels.
         #[arg(long)]
@@ -69,6 +84,9 @@ enum Command {
         output: PathBuf,
     },
     /// Run capture QA (blur, exposure, duplicates, overlap) on an image directory.
+    #[command(after_help = "Examples:\n  \
+            img2mesh capture-qa --input ./photos --output capture_qa_report.json\n  \
+            img2mesh capture-qa --input ./photos --json")]
     CaptureQa {
         /// Input image directory.
         #[arg(long)]
@@ -76,8 +94,17 @@ enum Command {
         /// Output JSON report path.
         #[arg(long, default_value = "capture_qa_report.json")]
         output: PathBuf,
+        /// Print the report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Run sparse Structure-from-Motion on an image directory.
+    #[command(
+        visible_alias = "sfm",
+        after_help = "Examples:\n  \
+            img2mesh sfm --input ./photos --output sfm_result.json\n  \
+            img2mesh sfm --input ./photos --json"
+    )]
     SfM {
         /// Input image directory.
         #[arg(long)]
@@ -85,8 +112,13 @@ enum Command {
         /// Output JSON result path.
         #[arg(long, default_value = "sfm_result.json")]
         output: PathBuf,
+        /// Print the result as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Run dense reconstruction from an SfM result and image directory.
+    #[command(after_help = "Examples:\n  \
+            img2mesh dense-reconstruction --sfm-result sfm_result.json --input ./photos --output dense_cloud.json")]
     DenseReconstruction {
         /// Input SfM result JSON path.
         #[arg(long)]
@@ -99,6 +131,9 @@ enum Command {
         output: PathBuf,
     },
     /// Generate a mesh from a dense point cloud and write Wavefront OBJ.
+    #[command(after_help = "Examples:\n  \
+            img2mesh mesh-generation --point-cloud dense_cloud.json --method poisson --output mesh.obj\n  \
+            img2mesh mesh-generation --point-cloud dense_cloud.json --method ball_pivoting --output mesh.obj")]
     MeshGeneration {
         /// Input dense point cloud JSON path.
         #[arg(long)]
@@ -111,6 +146,9 @@ enum Command {
         output: PathBuf,
     },
     /// Export a dense point cloud JSON or mesh file to an interchange format.
+    #[command(after_help = "Examples:\n  \
+            img2mesh export-artifact --input dense_cloud.json --kind point-cloud --format ply --output cloud.ply\n  \
+            img2mesh export-artifact --input mesh.obj --kind mesh --format stl --output mesh.stl")]
     ExportArtifact {
         /// Input path: dense point cloud JSON (kind point-cloud) or mesh OBJ/STL (kind mesh).
         #[arg(long)]
@@ -126,12 +164,20 @@ enum Command {
         output: PathBuf,
     },
     /// Parse and validate a Gaussian splat file (PLY or .splat format).
+    #[command(after_help = "Examples:\n  \
+            img2mesh validate-splat examples/fixtures/splat-cluster.ply\n  \
+            img2mesh validate-splat examples/fixtures/splat-cluster.ply --json")]
     ValidateSplat {
         /// Input splat file path (PLY or .splat).
         #[arg(value_name = "FILE")]
         file: PathBuf,
+        /// Print the validation report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Validate a CRS definition.
+    #[command(after_help = "Examples:\n  \
+            img2mesh validate-crs --name \"WGS 84\" --epsg 4326 --crs-type geographic")]
     ValidateCrs {
         /// CRS name.
         #[arg(long)]
@@ -144,6 +190,8 @@ enum Command {
         crs_type: String,
     },
     /// Apply a georeferencing transform to a point cloud and report residuals against GCP observations.
+    #[command(after_help = "Examples:\n  \
+            img2mesh georeference --input cloud.ply --transform transform.json --gcps gcps.json --output georeferenced.ply")]
     Georeference {
         /// Input point cloud: PLY, XYZ or dense point-cloud JSON.
         #[arg(long)]
@@ -159,6 +207,8 @@ enum Command {
         output: PathBuf,
     },
     /// Fit georeferencing transform parameters from ground-control observations.
+    #[command(after_help = "Examples:\n  \
+            img2mesh fit-transform --gcps gcps.json --type affine --output fitted_transform.json")]
     FitTransform {
         /// GCP observations JSON: array of {gcp_id, source_position, target_position}.
         #[arg(long)]
@@ -183,6 +233,8 @@ enum Command {
         output: PathBuf,
     },
     /// Validate a model package manifest and verify its files.
+    #[command(after_help = "Examples:\n  \
+            img2mesh validate-model-package manifest.json --package-dir ./model --strict")]
     ValidateModelPackage {
         /// Model package manifest JSON path.
         #[arg(value_name = "MANIFEST")]
@@ -195,6 +247,9 @@ enum Command {
         strict: bool,
     },
     /// Run deterministic core benchmarks over checked-in fixtures.
+    #[command(after_help = "Examples:\n  \
+            img2mesh bench --fixtures examples --iterations 100 --output bench_report.json\n  \
+            img2mesh bench --iterations 10 --json")]
     Bench {
         /// Fixtures root directory (contains fixtures/ and masks/).
         #[arg(long, default_value = "examples")]
@@ -205,6 +260,9 @@ enum Command {
         /// Output JSON report path.
         #[arg(long, default_value = "bench_report.json")]
         output: PathBuf,
+        /// Print the report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Run a dedicated job worker against the shared job store until interrupted.
     Worker {
@@ -316,6 +374,17 @@ fn main() -> Result<()> {
             manifest
                 .validate()
                 .context("new project manifest failed validation")?;
+            if let Some(parent) = output
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+                .filter(|parent| !parent.is_dir())
+            {
+                bail!(
+                    "output directory does not exist: {} (create it first, e.g. mkdir -p {})",
+                    parent.display(),
+                    parent.display()
+                );
+            }
             fs::write(&output, serde_json::to_vec_pretty(&manifest)?)
                 .with_context(|| format!("could not write {}", output.display()))?;
             println!("Created {}", output.display());
@@ -334,20 +403,25 @@ fn main() -> Result<()> {
             fixtures,
             iterations,
             output,
+            json,
         } => {
             let report = bench::run(&fixtures, iterations).context("benchmark run failed")?;
             write_json(&output, &report)?;
-            println!(
-                "Ran {} benchmark(s) x {} iterations; report at {}",
-                report.benchmarks.len(),
-                report.iterations,
-                output.display()
-            );
-            for result in &report.benchmarks {
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
                 println!(
-                    "  {:<24} min {:>8.3} ms  mean {:>8.3} ms  max {:>8.3} ms",
-                    result.name, result.min_ms, result.mean_ms, result.max_ms
+                    "Ran {} benchmark(s) x {} iterations; report at {}",
+                    report.benchmarks.len(),
+                    report.iterations,
+                    output.display()
                 );
+                for result in &report.benchmarks {
+                    println!(
+                        "  {:<24} min {:>8.3} ms  mean {:>8.3} ms  max {:>8.3} ms",
+                        result.name, result.min_ms, result.mean_ms, result.max_ms
+                    );
+                }
             }
         }
         Command::ValidateModelPackage {
@@ -402,7 +476,11 @@ fn main() -> Result<()> {
                 output.display()
             );
         }
-        Command::CaptureQa { input, output } => {
+        Command::CaptureQa {
+            input,
+            output,
+            json,
+        } => {
             let images = load_images(&input)?;
             let results = analyze_captures(&images, &CaptureQaSettings::default())
                 .map_err(|error| anyhow::anyhow!("capture QA failed: {error}"))?;
@@ -415,14 +493,22 @@ fn main() -> Result<()> {
                 })
                 .count();
             write_json(&output, &results)?;
-            println!(
-                "Analyzed {} images ({} flagged); report at {}",
-                results.len(),
-                flagged,
-                output.display()
-            );
+            if json {
+                println!("{}", serde_json::to_string_pretty(&results)?);
+            } else {
+                println!(
+                    "Analyzed {} images ({} flagged); report at {}",
+                    results.len(),
+                    flagged,
+                    output.display()
+                );
+            }
         }
-        Command::SfM { input, output } => {
+        Command::SfM {
+            input,
+            output,
+            json,
+        } => {
             let images = load_images(&input)?;
             let feature_settings = FeatureExtractionSettings::default();
             let mut features = Vec::with_capacity(images.len());
@@ -445,14 +531,18 @@ fn main() -> Result<()> {
             let result = run_sfm(&features, &matches, &SfMSettings::default())
                 .map_err(|error| anyhow::anyhow!("SfM failed: {error}"))?;
             write_json(&output, &result)?;
-            println!(
-                "SfM registered {}/{} images ({} landmarks, mean reprojection error {:.3}); result at {}",
-                result.registered_image_count,
-                result.registered_image_count + result.unregistered_image_count,
-                result.landmarks.len(),
-                result.total_reprojection_error,
-                output.display()
-            );
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                println!(
+                    "SfM registered {}/{} images ({} landmarks, mean reprojection error {:.3}); result at {}",
+                    result.registered_image_count,
+                    result.registered_image_count + result.unregistered_image_count,
+                    result.landmarks.len(),
+                    result.total_reprojection_error,
+                    output.display()
+                );
+            }
         }
         Command::DenseReconstruction {
             sfm_result,
@@ -492,13 +582,14 @@ fn main() -> Result<()> {
             method,
             output,
         } => {
+            let surface_method = parse_method(&method)?;
             let contents = fs::read_to_string(&point_cloud)
                 .with_context(|| format!("could not read {}", point_cloud.display()))?;
             let cloud: DensePointCloud = serde_json::from_str(&contents).with_context(|| {
                 format!("invalid point cloud JSON in {}", point_cloud.display())
             })?;
             let settings = SurfaceReconstructionSettings {
-                method: parse_method(&method)?,
+                method: surface_method,
                 ..SurfaceReconstructionSettings::default()
             };
             let mesh = generate_mesh(&cloud, &settings)
@@ -572,18 +663,22 @@ fn main() -> Result<()> {
             }
             _ => bail!("unknown artifact kind '{kind}' (expected point-cloud or mesh)"),
         },
-        Command::ValidateSplat { file } => {
+        Command::ValidateSplat { file, json } => {
             let data =
                 fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
             let cloud = parse_splat_data(&data)
                 .map_err(|error| anyhow::anyhow!("splat parse failed: {error}"))?;
             let report = validate_splat_cloud(&cloud);
-            println!("Splats: {} (valid: {})", report.splat_count, report.valid);
-            for warning in &report.warnings {
-                println!("warning: {warning}");
-            }
-            for error in &report.errors {
-                eprintln!("error: {error}");
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("Splats: {} (valid: {})", report.splat_count, report.valid);
+                for warning in &report.warnings {
+                    println!("warning: {warning}");
+                }
+                for error in &report.errors {
+                    eprintln!("error: {error}");
+                }
             }
             if !report.valid {
                 bail!(
