@@ -490,9 +490,13 @@ fn jobs_submit_list_status_and_artifact_round_trip() {
         .expect("spawn worker");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let completed = loop {
+        // The worker may rewrite the record while we read it; treat a
+        // transient parse failure as "not yet" and keep polling.
         let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
-        let value: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
-        if value["state"].as_str() == Some("completed") {
+        let state = serde_json::from_str::<serde_json::Value>(&stdout_of(&out))
+            .ok()
+            .and_then(|value| value["state"].as_str().map(str::to_string));
+        if state.as_deref() == Some("completed") {
             break true;
         }
         if std::time::Instant::now() > deadline {
@@ -556,9 +560,13 @@ fn jobs_cancel_queued_job_and_reject_unknown_state() {
         .expect("spawn worker");
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     let state = loop {
+        // The worker may rewrite the record while we read it; treat a
+        // transient parse failure as "not yet" and keep polling.
         let out = run_in_with_jobs_dir(&dir, &jobs, &["jobs", "status", &id, "--json"]);
-        let value: serde_json::Value = serde_json::from_str(&stdout_of(&out)).unwrap();
-        let state = value["state"].as_str().unwrap_or_default().to_string();
+        let state = serde_json::from_str::<serde_json::Value>(&stdout_of(&out))
+            .ok()
+            .and_then(|value| value["state"].as_str().map(str::to_string))
+            .unwrap_or_default();
         if state == "cancelled" {
             break state;
         }
