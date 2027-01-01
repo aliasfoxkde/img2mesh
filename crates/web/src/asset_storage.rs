@@ -167,7 +167,7 @@ async fn read_file_bytes(file_handle: &JsValue) -> Result<Vec<u8>, AssetStorageE
     let buffer = JsFuture::from(promise)
         .await
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let uint8 = Uint8Array::new(&buffer.into());
+    let uint8 = Uint8Array::new(&buffer);
     Ok(uint8.to_vec())
 }
 

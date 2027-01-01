@@ -99,6 +99,9 @@ fn load_model_bytes(
     if img2mesh_core::artifact_io::detect_mesh_format(data).is_some() {
         return viewer.load_mesh_bytes(data, name, mtl);
     }
+    if name.to_ascii_lowercase().ends_with(".splat") {
+        return viewer.load_splat_bytes(data, name);
+    }
     if data.starts_with(b"ply") {
         let head = &data[..data.len().min(4096)];
         if String::from_utf8_lossy(head).contains("f_dc_0") {
@@ -433,15 +436,13 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     if let Some(window) = web_sys::window() {
         set_network_online.set(window.navigator().on_line());
         let online_cb = wasm_bindgen::closure::Closure::<dyn Fn(Event)>::new({
-            let set = set_network_online.clone();
-            move |_| set.set(true)
+            move |_| set_network_online.set(true)
         });
         let _ =
             window.add_event_listener_with_callback("online", online_cb.as_ref().unchecked_ref());
         online_cb.forget();
         let offline_cb = wasm_bindgen::closure::Closure::<dyn Fn(Event)>::new({
-            let set = set_network_online.clone();
-            move |_| set.set(false)
+            move |_| set_network_online.set(false)
         });
         let _ =
             window.add_event_listener_with_callback("offline", offline_cb.as_ref().unchecked_ref());
@@ -454,9 +455,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (reconstruction_progress, set_reconstruction_progress) = signal(0.0_f64);
     // Cancellation is checked cooperatively between pipeline stages.
     // Models imported before the viewer initializes are queued here.
+    /// A queued model import: file name, model bytes, optional MTL library bytes.
+    type PendingModel = (String, Vec<u8>, Vec<u8>);
     thread_local! {
-        // (file name, model bytes, optional MTL library bytes)
-        static PENDING_MODELS: std::cell::RefCell<Vec<(String, Vec<u8>, Vec<u8>)>> =
+        static PENDING_MODELS: std::cell::RefCell<Vec<PendingModel>> =
             const { std::cell::RefCell::new(Vec::new()) };
         static CANCEL_FLAG: Cell<bool> = const { Cell::new(false) };
     }
@@ -2028,8 +2030,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="inspector-group">
                         <span class="inspector-label">"3D ASSET IMPORT"</span>
                         <label class="asset-import-button" for="model-input">"＋ Import existing 3D asset"</label>
-                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.mtl,.ply,.stl,.splat,.spz,.sog,.ksplat" multiple on:change=on_models_changed />
-                        <small class="format-note">"GLB · glTF · OBJ · MTL · PLY · STL · SPLAT · SPZ"</small>
+                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.mtl,.ply,.stl,.splat" multiple on:change=on_models_changed />
+                        <small class="format-note">"GLB · glTF · OBJ · MTL · PLY · STL · SPLAT"</small>
                         <div class="selected-models">{move || model_names.get().into_iter().map(|name| view!{<span>{name}</span>}).collect_view()}</div>
                     </div>
                     <div class="inspector-group"><span class="inspector-label">"RUNTIME"</span><div class="runtime-state"><i></i>"Browser only"</div><p>"No API or cloud worker connected."</p></div>
