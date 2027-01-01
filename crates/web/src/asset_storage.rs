@@ -9,6 +9,155 @@ use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+/// Write bytes to an OPFS file handle.
+///
+/// Prefers the synchronous `createSyncAccessHandle` path (Chrome) and falls
+/// back to the standard `createWritable` stream (Safari/WebKit and older
+/// engines) when the sync API is unavailable.
+async fn write_file_bytes(file_handle: &JsValue, bytes: &[u8]) -> Result<(), AssetStorageError> {
+    let create_sync = Reflect::get(file_handle, &JsValue::from_str("createSyncAccessHandle"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    if let Ok(create_sync_fn) = create_sync.dyn_into::<Function>() {
+        let sync_handle = create_sync_fn
+            .call0(file_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let truncate = Reflect::get(&sync_handle, &JsValue::from_str("truncate"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let truncate_fn: Function = truncate
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("truncate is not a function".into()))?;
+        truncate_fn
+            .call0(&sync_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let write = Reflect::get(&sync_handle, &JsValue::from_str("write"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let write_fn: Function = write
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("write is not a function".into()))?;
+        let uint8 = Uint8Array::from(bytes);
+        write_fn
+            .call1(&sync_handle, &uint8)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let close = Reflect::get(&sync_handle, &JsValue::from_str("close"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let close_fn: Function = close
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("close is not a function".into()))?;
+        close_fn
+            .call0(&sync_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        return Ok(());
+    }
+    let create_writable = Reflect::get(file_handle, &JsValue::from_str("createWritable"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let create_writable_fn: Function = create_writable.dyn_into().map_err(|_| {
+        AssetStorageError::FileSystem(
+            "neither createSyncAccessHandle nor createWritable exists".into(),
+        )
+    })?;
+    let promise: Promise = create_writable_fn
+        .call0(file_handle)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    let writable = JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let write = Reflect::get(&writable, &JsValue::from_str("write"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let write_fn: Function = write
+        .dyn_into()
+        .map_err(|_| AssetStorageError::FileSystem("writable.write is not a function".into()))?;
+    let uint8 = Uint8Array::from(bytes);
+    let promise: Promise = write_fn
+        .call1(&writable, &uint8)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let close = Reflect::get(&writable, &JsValue::from_str("close"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let close_fn: Function = close
+        .dyn_into()
+        .map_err(|_| AssetStorageError::FileSystem("writable.close is not a function".into()))?;
+    let promise: Promise = close_fn
+        .call0(&writable)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    Ok(())
+}
+
+/// Read every byte from an OPFS file handle.
+///
+/// Prefers `createSyncAccessHandle` and falls back to `getFile` +
+/// `arrayBuffer` when the sync API is unavailable.
+async fn read_file_bytes(file_handle: &JsValue) -> Result<Vec<u8>, AssetStorageError> {
+    let create_sync = Reflect::get(file_handle, &JsValue::from_str("createSyncAccessHandle"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    if let Ok(create_sync_fn) = create_sync.dyn_into::<Function>() {
+        let sync_handle = create_sync_fn
+            .call0(file_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let get_size = Reflect::get(&sync_handle, &JsValue::from_str("getSize"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let get_size_fn: Function = get_size
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("getSize is not a function".into()))?;
+        let size = get_size_fn
+            .call0(&sync_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+            .as_f64()
+            .unwrap_or(0.0) as usize;
+        let read = Reflect::get(&sync_handle, &JsValue::from_str("read"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let read_fn: Function = read
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("read is not a function".into()))?;
+        let buffer = Uint8Array::new_with_length(size as u32);
+        read_fn
+            .call1(&sync_handle, &buffer)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let close = Reflect::get(&sync_handle, &JsValue::from_str("close"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        let close_fn: Function = close
+            .dyn_into()
+            .map_err(|_| AssetStorageError::FileSystem("close is not a function".into()))?;
+        close_fn
+            .call0(&sync_handle)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+        return Ok(buffer.to_vec());
+    }
+    let get_file = Reflect::get(file_handle, &JsValue::from_str("getFile"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let get_file_fn: Function = get_file.dyn_into().map_err(|_| {
+        AssetStorageError::FileSystem("neither createSyncAccessHandle nor getFile exists".into())
+    })?;
+    let promise: Promise = get_file_fn
+        .call0(file_handle)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    let file = JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let array_buffer = Reflect::get(&file, &JsValue::from_str("arrayBuffer"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let array_buffer_fn: Function = array_buffer
+        .dyn_into()
+        .map_err(|_| AssetStorageError::FileSystem("file.arrayBuffer is not a function".into()))?;
+    let promise: Promise = array_buffer_fn
+        .call0(&file)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    let buffer = JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let uint8 = Uint8Array::new(&buffer.into());
+    Ok(uint8.to_vec())
+}
+
 const ASSETS_ROOT: &str = "img2mesh-assets";
 
 /// Errors from OPFS asset storage operations.
@@ -32,10 +181,16 @@ impl std::fmt::Display for AssetStorageError {
 impl std::error::Error for AssetStorageError {}
 
 /// Get the OPFS root directory, or error if unavailable.
+///
+/// Uses the standard `navigator.storage.getDirectory()` entry point; the
+/// legacy `window.storage.getDirectory()` probe fails on browsers that only
+/// implement the navigator form.
 async fn get_opfs_root() -> Result<JsValue, AssetStorageError> {
     let window =
         web_sys::window().ok_or_else(|| AssetStorageError::OpfsUnavailable("No window".into()))?;
-    let storage = Reflect::get(&window, &JsValue::from_str("storage"))
+    let navigator = Reflect::get(&window, &JsValue::from_str("navigator"))
+        .map_err(|e| AssetStorageError::OpfsUnavailable(format!("{e:?}")))?;
+    let storage = Reflect::get(&navigator, &JsValue::from_str("storage"))
         .map_err(|e| AssetStorageError::OpfsUnavailable(format!("{e:?}")))?;
     let get_directory = Reflect::get(&storage, &JsValue::from_str("getDirectory"))
         .map_err(|e| AssetStorageError::OpfsUnavailable(format!("{e:?}")))?;
@@ -115,39 +270,7 @@ pub async fn write_asset(project_id: &str, bytes: &[u8]) -> Result<String, Asset
     let file_handle = JsFuture::from(promise)
         .await
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let create_sync = Reflect::get(&file_handle, &JsValue::from_str("createSyncAccessHandle"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let create_sync_fn: Function = create_sync.dyn_into().map_err(|_| {
-        AssetStorageError::FileSystem("createSyncAccessHandle is not a function".into())
-    })?;
-    let sync_handle = create_sync_fn
-        .call0(&file_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let truncate = Reflect::get(&sync_handle, &JsValue::from_str("truncate"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let truncate_fn: Function = truncate
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("truncate is not a function".into()))?;
-    truncate_fn
-        .call0(&sync_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let write = Reflect::get(&sync_handle, &JsValue::from_str("write"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let write_fn: Function = write
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("write is not a function".into()))?;
-    let uint8 = Uint8Array::from(bytes);
-    write_fn
-        .call1(&sync_handle, &uint8)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let close = Reflect::get(&sync_handle, &JsValue::from_str("close"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let close_fn: Function = close
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("close is not a function".into()))?;
-    close_fn
-        .call0(&sync_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    write_file_bytes(&file_handle, bytes).await?;
     Ok(hash)
 }
 
@@ -175,42 +298,7 @@ pub async fn read_asset(
         Ok(handle) => handle,
         Err(_) => return Ok(None),
     };
-    let create_sync = Reflect::get(&file_handle, &JsValue::from_str("createSyncAccessHandle"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let create_sync_fn: Function = create_sync.dyn_into().map_err(|_| {
-        AssetStorageError::FileSystem("createSyncAccessHandle is not a function".into())
-    })?;
-    let sync_handle = create_sync_fn
-        .call0(&file_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let get_size = Reflect::get(&sync_handle, &JsValue::from_str("getSize"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let get_size_fn: Function = get_size
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("getSize is not a function".into()))?;
-    let size = get_size_fn
-        .call0(&sync_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
-        .as_f64()
-        .unwrap_or(0.0) as usize;
-    let read = Reflect::get(&sync_handle, &JsValue::from_str("read"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let read_fn: Function = read
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("read is not a function".into()))?;
-    let buffer = Uint8Array::new_with_length(size as u32);
-    read_fn
-        .call1(&sync_handle, &buffer)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let close = Reflect::get(&sync_handle, &JsValue::from_str("close"))
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    let close_fn: Function = close
-        .dyn_into()
-        .map_err(|_| AssetStorageError::FileSystem("close is not a function".into()))?;
-    close_fn
-        .call0(&sync_handle)
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-    Ok(Some(buffer.to_vec()))
+    Ok(Some(read_file_bytes(&file_handle).await?))
 }
 
 /// Delete an asset from OPFS by its content hash.
@@ -254,8 +342,13 @@ pub async fn list_assets(project_id: &str) -> Result<Vec<String>, AssetStorageEr
         .dyn_into()
         .map_err(|_| AssetStorageError::FileSystem("next is not a function".into()))?;
     loop {
-        let result = next_fn
+        // The iterator's next() returns a Promise that resolves to {done, value}.
+        let result_promise: Promise = next_fn
             .call0(&iterator)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+            .into();
+        let result = JsFuture::from(result_promise)
+            .await
             .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
         let done = Reflect::get(&result, &JsValue::from_str("done"))
             .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
@@ -305,8 +398,13 @@ pub async fn inspect_storage() -> Result<StorageQuota, AssetStorageError> {
     let mut asset_count = 0;
     let mut used_bytes = 0u64;
     loop {
-        let result = next_fn
+        // The iterator's next() returns a Promise that resolves to {done, value}.
+        let result_promise: Promise = next_fn
             .call0(&iterator)
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+            .into();
+        let result = JsFuture::from(result_promise)
+            .await
             .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
         let done = Reflect::get(&result, &JsValue::from_str("done"))
             .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
@@ -320,6 +418,14 @@ pub async fn inspect_storage() -> Result<StorageQuota, AssetStorageError> {
             .map_err(|_| AssetStorageError::FileSystem("entry is not an array".into()))?;
         let _name = entry_array.get(0).as_string().unwrap_or_default();
         let handle = entry_array.get(1);
+        // Skip non-directory entries (e.g. stray files in the assets root).
+        let kind = Reflect::get(&handle, &JsValue::from_str("kind"))
+            .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+            .as_string()
+            .unwrap_or_default();
+        if kind != "directory" {
+            continue;
+        }
         project_count += 1;
         let project_entries = Reflect::get(&handle, &JsValue::from_str("entries"))
             .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
@@ -335,8 +441,12 @@ pub async fn inspect_storage() -> Result<StorageQuota, AssetStorageError> {
             .dyn_into()
             .map_err(|_| AssetStorageError::FileSystem("next is not a function".into()))?;
         loop {
-            let entry_result = project_next_fn
+            let entry_promise: Promise = project_next_fn
                 .call0(&project_iterator)
+                .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+                .into();
+            let entry_result = JsFuture::from(entry_promise)
+                .await
                 .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
             let entry_done = Reflect::get(&entry_result, &JsValue::from_str("done"))
                 .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
@@ -349,13 +459,20 @@ pub async fn inspect_storage() -> Result<StorageQuota, AssetStorageError> {
                 .dyn_into()
                 .map_err(|_| AssetStorageError::FileSystem("file entry is not an array".into()))?;
             let file_handle = file_entry.get(1);
-            let get_size = Reflect::get(&file_handle, &JsValue::from_str("getSize"))
+            // FileSystemFileHandle has no getSize; use getFile().size instead.
+            let get_file = Reflect::get(&file_handle, &JsValue::from_str("getFile"))
                 .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
-            let get_size_fn: Function = get_size
+            let get_file_fn: Function = get_file
                 .dyn_into()
-                .map_err(|_| AssetStorageError::FileSystem("getSize is not a function".into()))?;
-            let size = get_size_fn
+                .map_err(|_| AssetStorageError::FileSystem("getFile is not a function".into()))?;
+            let file_promise: Promise = get_file_fn
                 .call0(&file_handle)
+                .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+                .into();
+            let file = JsFuture::from(file_promise)
+                .await
+                .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+            let size = Reflect::get(&file, &JsValue::from_str("size"))
                 .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
                 .as_f64()
                 .unwrap_or(0.0) as u64;

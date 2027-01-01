@@ -694,7 +694,15 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     .iter()
                     .enumerate()
                     .map(|(i, img)| img2mesh_core::CaptureAsset {
-                        id: format!("capture-{}", img.content_hash),
+                        // Content hashes are algorithm-qualified (`sha256:<hex>`);
+                        // manifest IDs are path segments, so the qualifier colon
+                        // must not leak into the ID.
+                        id: format!(
+                            "capture-{}",
+                            img.content_hash
+                                .strip_prefix("sha256:")
+                                .unwrap_or(&img.content_hash)
+                        ),
                         // File names become manifest path segments; strip any
                         // directory components and unsafe characters so the
                         // manifest always validates and exports safely.
