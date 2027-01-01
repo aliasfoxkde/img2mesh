@@ -4,7 +4,7 @@
 
 img2mesh is a browser-first toolkit for turning photographs into inspectable 3D assets. Its three primary outputs are **triangle meshes, point clouds and 3D Gaussian splats**. It also plans a separate **single-image-to-3D** workflow that uses learned shape priors to infer plausible unseen geometry — including the back, sides, top and bottom — from one image.
 
-> **Status: early implementation foundation.** This branch now contains a compiling-target workspace design, target-neutral project/artifact contracts, starter CLI/API/MCP interfaces and a Leptos CSR UI shell. It does not yet contain working photogrammetry, 3D rendering, model inference or geometry export. See the implementation tracker before relying on any planned feature.
+> **Status: working foundation, not a photogrammetry release.** The workspace now contains project persistence (IndexedDB/OPFS), image ingestion with raw EXIF/XMP retention, a Three.js viewer for meshes, point clouds and Gaussian splats, a genuine reconstruction pipeline (capture QA, SfM, dense reconstruction, mesh generation), mesh decimation and a durable job queue. Single-image AI inference remains at the contract/evaluation-harness stage pending model runtimes. See the implementation tracker for per-area status, evidence and known limitations.
 
 ## Product principles
 
@@ -22,18 +22,18 @@ img2mesh is a browser-first toolkit for turning photographs into inspectable 3D 
 |---|---|
 | Rust workspace | Starter workspace with core, web, CLI, server and MCP packages |
 | Core domain | Versioned project manifest, capture/artifact records, three output kinds and validation |
-| CLI | 16 commands: project init/validate, capture QA, SfM, dense reconstruction, mesh generation, artifact export, splat/CRS/model-package validation, georeferencing, benchmarks and job worker |
-| HTTP API | Loopback-only health and runtime-capability endpoints |
-| MCP | Capability discovery and project-manifest validation tools over stdio |
-| Browser UI | Leptos CSR landing page, docs navigation, Studio shell and file-selection previews |
-| Persistent projects | Not implemented |
-| Image decoding / EXIF / XMP | Not implemented |
-| 3D import / renderer / editing | Not implemented |
-| SfM / MVS / surface reconstruction | Not implemented |
-| Single-image AI inference | Research only; not integrated |
-| Gaussian splat optimization/training | Research only; not integrated |
+| CLI | 21 commands: project init/validate, image segmentation, capture QA, SfM, dense reconstruction, mesh generation, mesh decimation, artifact export, splat/LAS/CRS/model-package validation, model evaluation, georeferencing, benchmarks and job worker/queue |
+| HTTP API | Loopback health/capability, relief/splat/CRS validation endpoints and a durable job queue (submit/status/list/cancel/artifact) |
+| MCP | Capability discovery, manifest validation, mask extrusion, CRS validation, project inspect/export and job tools over stdio |
+| Browser UI | Leptos CSR landing page, offline docs reader, Studio with 3D viewer (mesh/cloud/splat), reconstruction pipeline, OPFS/IndexedDB persistence and relief tool |
+| Persistent projects | Implemented: IndexedDB project save/reopen/delete and OPFS content-hash asset storage |
+| Image decoding / EXIF / XMP | Implemented: safe JPEG/PNG/WebP decode, raw EXIF/XMP preservation and normalized capture metadata |
+| 3D import / renderer | Implemented: Three.js viewer with mesh/point-cloud/splat loaders, dedicated splat renderer and OBJ material application |
+| SfM / MVS / surface reconstruction | Implemented: FAST-12/ORB SfM with RANSAC and bundle adjustment, dense reconstruction and Delaunay-based mesh generation (Poisson/ball-pivoting/alpha-shapes) |
+| Single-image AI inference | Contract types, model-package validation, component registry and provenance recording implemented; browser inference planned |
+| Gaussian splat optimization/training | Planned: native/remote first; browser training separately researched |
 
-The capture/model file inputs currently list selected filenames only. The separate relief tool accepts a user-provided binary mask, runs the shared Rust/WASM extrusion core locally, shows a bounded projected preview with yaw control and downloads the full OBJ; it does not segment source images or infer hidden surfaces.
+The Studio imports capture images and model/mesh files, runs the reconstruction pipeline locally and renders results in the 3D viewer. The relief tool accepts a user-provided binary mask (or segments a source image locally into one), runs the shared Rust/WASM extrusion core, shows a bounded projected preview with yaw control and downloads the full OBJ; it produces 2.5D derived geometry and does not infer hidden surfaces.
 
 ## Three first-class outputs
 

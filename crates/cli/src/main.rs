@@ -213,7 +213,8 @@ enum Command {
     /// Decimate a mesh to a target triangle count using quadric edge collapse.
     #[command(after_help = "Examples:\n  \
             img2mesh decimate --input mesh.obj --target 10000 --output decimated.obj\n  \
-            img2mesh decimate --input mesh.stl --target 5000 --ratio 0.5")]
+            img2mesh decimate --input mesh.stl --target 5000 --ratio 0.5\n  \
+            img2mesh decimate --input mesh.obj --target 1000 --json")]
     Decimate {
         /// Input mesh file (OBJ, STL or GLB).
         #[arg(long)]
@@ -227,6 +228,9 @@ enum Command {
         /// Output mesh path; extension selects the format (obj, stl or glb).
         #[arg(long, default_value = "decimated.obj")]
         output: PathBuf,
+        /// Print the report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
     },
     /// Validate a CRS definition.
     #[command(after_help = "Examples:\n  \
@@ -1066,6 +1070,7 @@ fn main() -> Result<()> {
             target,
             ratio,
             output,
+            json,
         } => {
             let data =
                 fs::read(&input).with_context(|| format!("could not read {}", input.display()))?;
@@ -1113,12 +1118,36 @@ fn main() -> Result<()> {
             };
             fs::write(&output, exported)
                 .with_context(|| format!("could not write {}", output.display()))?;
-            println!(
-                "Decimated {} triangles to {} triangles; wrote {}",
-                current,
-                decimated.triangles.len(),
-                output.display()
-            );
+            if json {
+                let report = serde_json::json!({
+                    "input": input.display().to_string(),
+                    "output": output.display().to_string(),
+                    "input_format": match format {
+                        img2mesh_core::artifact_io::MeshFormat::Obj => "obj",
+                        img2mesh_core::artifact_io::MeshFormat::Stl => "stl",
+                        img2mesh_core::artifact_io::MeshFormat::Glb => "glb",
+                    },
+                    "output_format": out_format,
+                    "target_triangles": target_count,
+                    "triangles_before": current,
+                    "triangles_after": decimated.triangles.len(),
+                    "vertices_before": mesh.vertices.len(),
+                    "vertices_after": decimated.vertices.len(),
+                    "reduction_ratio": if current > 0 {
+                        decimated.triangles.len() as f64 / current as f64
+                    } else {
+                        0.0
+                    },
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Decimated {} triangles to {} triangles; wrote {}",
+                    current,
+                    decimated.triangles.len(),
+                    output.display()
+                );
+            }
         }
         Command::ValidateCrs {
             name,

@@ -431,6 +431,31 @@ fn decimate_welds_unwelded_cube_without_orphans() {
         "orphan vertices: {vertex_count} declared but only {} referenced",
         referenced.len()
     );
+
+    // The --json report must be parseable and carry the decimation counts.
+    let json_output = run_in(
+        &dir,
+        &[
+            "decimate",
+            "--input",
+            "cube.obj",
+            "--target",
+            "6",
+            "--output",
+            "decimated-json.obj",
+            "--json",
+        ],
+    );
+    assert!(
+        json_output.status.success(),
+        "decimate --json failed: {}",
+        stderr_of(&json_output)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout_of(&json_output)).expect("valid JSON report");
+    assert_eq!(report["triangles_before"], serde_json::json!(12));
+    assert_eq!(report["input_format"], serde_json::json!("obj"));
+    assert!(report["triangles_after"].as_u64().unwrap() <= 6);
     fs::remove_dir_all(&dir).ok();
 }
 

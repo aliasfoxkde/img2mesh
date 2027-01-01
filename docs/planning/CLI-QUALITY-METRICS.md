@@ -109,3 +109,22 @@ Evidence: full manual exercise of all 16 commands against the synthetic scene
 | Output quality | 8 | `--json` emits the full report as parseable JSON on stdout for `capture-qa`, `sfm`, `bench`, `validate-splat`; verified manually and by test. |
 
 **Verdict: 8/10 or better on every metric.** Target met.
+
+## Round 3: decimate command and documentation accuracy
+
+| Date | Change | Metrics moved |
+|---|---|---|
+| 2027-01-01 | Round 3: added `decimate` (quadric edge collapse) with `--target`/`--ratio`, OBJ/STL/GLB in/out and a `--json` report; fixed coincident-vertex welding so unwelded OBJ/STL/GLB imports decimate without orphan vertices (commit `2bb188ad98`); documented `decimate` and the previously undocumented `segment`, `las-info` and `evaluate-model` in README and CLI-API-MCP; corrected the stale README "Current implementation" table and status note (they claimed "Not implemented" for persistence, image decode, 3D viewer and SfM/MVS); test `decimate_welds_unwelded_cube_without_orphans` | Docs 9 (held, now all 21 commands), Output quality 8 (held, `decimate --json`), Tests 8 (held, 32 tests) |
+
+| Metric | Score | Evidence |
+|---|---|---|
+| Help and discoverability | 9 | Unchanged; `decimate --help` carries examples. |
+| Error handling and exit codes | 9 | Unchanged; `decimate` requires `--target` or `--ratio` and reports parse/decimation failures with cause chains. |
+| Pipeline usability | 8 | Unchanged; `decimate` consumes `mesh-generation`/import OBJ/STL/GLB output and feeds `export-artifact`/viewer. |
+| Idempotency and side effects | 8 | Unchanged; decimation is deterministic for a given input and target. |
+| Documentation accuracy | 9 | README CLI row (21 commands), CLI-API-MCP command list and tracker all match the binary; stale README status table corrected. |
+| Test coverage | 8 | 32 integration tests drive the compiled binary, including `decimate_welds_unwelded_cube_without_orphans` (weld correctness + `--json` report). |
+| Performance and responsiveness | 8 | Unchanged. |
+| Output quality | 8 | `decimate --json` emits a parseable report (counts, formats, reduction ratio) on stdout. |
+
+**Verdict: 8/10 or better on every metric.** Target met.
