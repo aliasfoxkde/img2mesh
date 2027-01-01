@@ -981,8 +981,8 @@ fn main() -> Result<()> {
                     (None, None) => bail!("provide --params or --params-file"),
                     (Some(_), Some(_)) => unreachable!("clap rejects conflicting flags"),
                 };
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let record = queue.submit(&kind, params_value)?;
                 if json {
                     println!("{}", serde_json::to_string_pretty(&record)?);
@@ -996,8 +996,8 @@ fn main() -> Result<()> {
                 }
             }
             JobsCommand::List { state, json } => {
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let filter = match &state {
                     Some(name) => Some(parse_state_filter(name)?),
                     None => None,
@@ -1029,8 +1029,8 @@ fn main() -> Result<()> {
                 }
             }
             JobsCommand::Status { id, json } => {
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let record = queue
                     .status(&id)
                     .with_context(|| format!("job {id} not found"))?;
@@ -1057,8 +1057,8 @@ fn main() -> Result<()> {
                 }
             }
             JobsCommand::Cancel { id } => {
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let record = queue
                     .request_cancel(&id)
                     .with_context(|| format!("could not cancel job {id}"))?;
@@ -1069,8 +1069,8 @@ fn main() -> Result<()> {
                 );
             }
             JobsCommand::Resume { id, json } => {
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let record = queue
                     .resume(&id)
                     .with_context(|| format!("could not resume job {id}"))?;
@@ -1085,8 +1085,8 @@ fn main() -> Result<()> {
                 }
             }
             JobsCommand::Artifact { id, output } => {
-                let queue =
-                    JobQueue::open(jobs_dir()).context("could not open the shared job store")?;
+                let queue = JobQueue::open_shared(jobs_dir())
+                    .context("could not open the shared job store")?;
                 let (format, contents) = queue
                     .read_artifact(&id)
                     .with_context(|| format!("could not read artifact for job {id}"))?;

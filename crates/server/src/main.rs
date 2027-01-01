@@ -178,8 +178,20 @@ async fn capabilities() -> Json<RuntimeCapabilities> {
 async fn main() -> anyhow::Result<()> {
     let jobs_dir =
         PathBuf::from(std::env::var("IMG2MESH_JOBS_DIR").unwrap_or_else(|_| "jobs".to_string()));
-    let queue = JobQueue::open(jobs_dir.clone())
-        .with_context(|| format!("could not initialize job queue in {}", jobs_dir.display()))?;
+    // A dedicated worker process (`img2mesh worker`) can own the store instead;
+    // set IMG2MESH_API_NO_WORKER=1 to run the API without an in-process worker.
+    let no_worker = std::env::var("IMG2MESH_API_NO_WORKER")
+        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    // Crash recovery belongs to the worker startup path. In NO_WORKER mode a
+    // dedicated worker owns the store, so open without recovery to avoid
+    // corrupting its running job.
+    let queue = if no_worker {
+        JobQueue::open_shared(jobs_dir.clone())
+    } else {
+        JobQueue::open(jobs_dir.clone())
+    }
+    .with_context(|| format!("could not initialize job queue in {}", jobs_dir.display()))?;
 
     // Retention: prune terminal jobs on startup and every 60 seconds afterwards.
     let retention = RetentionPolicy {
@@ -209,11 +221,6 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
-    // A dedicated worker process (`img2mesh worker`) can own the store instead;
-    // set IMG2MESH_API_NO_WORKER=1 to run the API without an in-process worker.
-    let no_worker = std::env::var("IMG2MESH_API_NO_WORKER")
-        .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
     if no_worker {
         println!(
             "in-process worker disabled (IMG2MESH_API_NO_WORKER); expecting a dedicated worker process"

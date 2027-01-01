@@ -517,7 +517,9 @@ impl Img2MeshMcp {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let jobs_dir = jobs_dir_from_env();
-    let queue = JobQueue::open(jobs_dir.clone()).map_err(|error| {
+    // MCP never runs a worker; open without crash recovery so concurrent
+    // workers are not corrupted by MCP tool calls.
+    let queue = JobQueue::open_shared(jobs_dir.clone()).map_err(|error| {
         anyhow::anyhow!("could not open job store {}: {error}", jobs_dir.display())
     })?;
     let service = Img2MeshMcp {

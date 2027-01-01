@@ -159,16 +159,29 @@ pub struct JobQueue {
 }
 
 impl JobQueue {
-    /// Open (or create) the job store under `jobs_dir`.
+    /// Open (or create) the job store under `jobs_dir` without crash recovery.
     ///
-    /// Jobs that were running when a previous worker stopped are marked
-    /// failed; queued jobs remain queued for the next worker.
-    pub fn open(jobs_dir: PathBuf) -> Result<Self> {
+    /// Use for read-only or short-lived operations (status, list, submit,
+    /// cancel, resume, artifact retrieval) that may run concurrently with a
+    /// live worker. Crash recovery is a worker-startup concern: [`JobQueue::open`]
+    /// marks jobs left `running` by a previous worker as failed, which would
+    /// corrupt a job a live worker is still executing.
+    pub fn open_shared(jobs_dir: PathBuf) -> Result<Self> {
         fs::create_dir_all(jobs_subdir(&jobs_dir))
             .map_err(|error| JobError::Store(format!("could not create jobs dir: {error}")))?;
         fs::create_dir_all(jobs_dir.join("artifacts"))
             .map_err(|error| JobError::Store(format!("could not create artifacts dir: {error}")))?;
-        let queue = Self { jobs_dir };
+        Ok(Self { jobs_dir })
+    }
+
+    /// Open (or create) the job store under `jobs_dir` and run crash recovery.
+    ///
+    /// Jobs that were running when a previous worker stopped are marked
+    /// failed; queued jobs remain queued for the next worker. Only call this
+    /// from a worker startup path; concurrent readers must use
+    /// [`JobQueue::open_shared`] so they cannot corrupt a live worker's job.
+    pub fn open(jobs_dir: PathBuf) -> Result<Self> {
+        let queue = Self::open_shared(jobs_dir)?;
         queue.recover_interrupted()?;
         Ok(queue)
     }
@@ -740,6 +753,25 @@ mod tests {
             recovered.error.as_deref(),
             Some("interrupted by worker restart")
         );
+        cleanup(&dir);
+    }
+
+    #[test]
+    fn open_shared_does_not_recover_running_job() {
+        let dir = temp_jobs_dir("open-shared");
+        let queue = JobQueue::open(dir.clone()).unwrap();
+        let record = queue.submit("relief", relief_params()).unwrap();
+        // A live worker claims the job; concurrent readers must not touch it.
+        queue.claim_next().unwrap().unwrap();
+
+        let reader = JobQueue::open_shared(dir.clone()).unwrap();
+        let state = reader.status(&record.id).unwrap().state;
+        assert_eq!(state, JobState::Running, "open_shared must not recover");
+
+        // A worker startup still recovers the interrupted job.
+        let worker = JobQueue::open(dir.clone()).unwrap();
+        let recovered = worker.status(&record.id).unwrap();
+        assert_eq!(recovered.state, JobState::Failed);
         cleanup(&dir);
     }
 
