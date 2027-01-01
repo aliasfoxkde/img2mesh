@@ -2,8 +2,9 @@
 
 This project has not shipped an application release.
 
-## Unreleased — Foundation
+## Unreleased - Foundation
 
+- Add mesh georeferencing: `transform_mesh` applies a `GeoreferencingTransform` to `TriangleMesh` vertices (indices preserved); the CLI `georeference` command now detects mesh inputs (OBJ/STL/GLB by content) and transforms them alongside point clouds, writing OBJ or STL by output extension. Three core unit tests (identity, affine translate/scale, PROJ rejection) and a CLI integration test verify transformed vertex positions.
 - Add `fit-transform --weighted` CLI flag: fits georeferencing transforms with RTK/PPK accuracy priors via `fit_transform_parameters_weighted`; observations declaring `accuracy_m` receive inverse-variance weights so centimetre-accurate fixes dominate the fit over less accurate manual GCPs. Output reports observation and declared-accuracy counts. New CLI integration test verifies weighted vs unweighted fits differ on a noisy manual GCP.
 - Add RTK/PPK priors for georeferencing: `GcpObservation` gains an optional `accuracy_m` field (serde default; old records deserialize as unweighted); new `observation_weight` derives inverse-variance least-squares weights (RTK/PPK fixes at 2 cm → w = 2500 vs manual GCPs at 1 m → w = 1); new weighted solvers `fit_affine_transform_weighted` and `fit_helmert_transform_weighted` (residuals and Jacobian rows scaled by √weight) plus `fit_transform_parameters_weighted` dispatch; unweighted `fit_affine_transform`/`fit_helmert_transform`/`fit_transform_parameters` now delegate with unit weights. Seven unit tests: weight derivation, unit-weight equivalence, bad-weight rejection, RTK-dominates-noise for affine and Helmert, weighted dispatch, serde default.
 - Add flight-path validation: new `validate_flight_path` checks flight ID, camera model, non-empty waypoint list, sequential waypoint indices starting at 0, latitude/longitude bounds, finite altitude, forward/side overlap in [0, 100], positive GSD, non-empty timestamps, non-negative speed and heading in [0, 360). Eleven unit tests cover the valid path and each rejection class.

@@ -4,6 +4,7 @@
 //! transformations and accuracy records.
 
 use crate::reconstruction::DensePointCloud;
+use crate::relief::TriangleMesh;
 use serde::{Deserialize, Serialize};
 
 /// Coordinate Reference System identifier.
@@ -680,6 +681,31 @@ pub fn transform_point_cloud(
         normals,
         confidence: cloud.confidence.clone(),
         coordinate_frame: transform.target_crs.name.clone(),
+    })
+}
+
+/// Apply a georeferencing transform to every vertex of a triangle mesh.
+///
+/// Vertex positions use the full transform; triangle indices are preserved.
+/// The returned mesh carries the target CRS name in its coordinate frame.
+pub fn transform_mesh(
+    transform: &GeoreferencingTransform,
+    mesh: &TriangleMesh,
+) -> Result<TriangleMesh, String> {
+    let mut vertices = Vec::with_capacity(mesh.vertices.len());
+    for vertex in &mesh.vertices {
+        let position = [vertex[0] as f64, vertex[1] as f64, vertex[2] as f64];
+        let transformed = apply_transform(transform, position)?;
+        vertices.push([
+            transformed[0] as f32,
+            transformed[1] as f32,
+            transformed[2] as f32,
+        ]);
+    }
+
+    Ok(TriangleMesh {
+        vertices,
+        triangles: mesh.triangles.clone(),
     })
 }
 
@@ -2079,6 +2105,54 @@ mod tests {
         let err = fit_transform_parameters_weighted(&bad, TransformType::Affine)
             .expect_err("zero accuracy should fail");
         assert!(err.contains("must be positive"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_transform_mesh_identity() {
+        let mesh = TriangleMesh {
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            triangles: vec![[0, 1, 2]],
+        };
+        let transform = test_transform(TransformType::Identity, serde_json::json!([]));
+        let result = transform_mesh(&transform, &mesh).unwrap();
+        assert_eq!(result.vertices, mesh.vertices);
+        assert_eq!(result.triangles, mesh.triangles);
+    }
+
+    #[test]
+    fn test_transform_mesh_affine_translates_and_scales() {
+        let mesh = TriangleMesh {
+            vertices: vec![[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]],
+            triangles: vec![[0, 1, 0]],
+        };
+        // Affine: scale 2, translate +10/+20/+30.
+        let parameters = serde_json::json!([
+            [2.0, 0.0, 0.0, 10.0],
+            [0.0, 2.0, 0.0, 20.0],
+            [0.0, 0.0, 2.0, 30.0]
+        ]);
+        let transform = test_transform(TransformType::Affine, parameters);
+        let result = transform_mesh(&transform, &mesh).unwrap();
+        assert_eq!(result.vertices[0], [10.0, 20.0, 30.0]);
+        assert_eq!(result.vertices[1], [12.0, 24.0, 36.0]);
+        assert_eq!(result.triangles, mesh.triangles);
+    }
+
+    #[test]
+    fn test_transform_mesh_rejects_proj_transform() {
+        let mesh = TriangleMesh {
+            vertices: vec![[0.0, 0.0, 0.0]],
+            triangles: vec![],
+        };
+        let transform = GeoreferencingTransform {
+            source_crs: wgs84_crs(),
+            target_crs: web_mercator_crs(),
+            transform_type: TransformType::Proj,
+            parameters: serde_json::json!(null),
+            residual_error_m: None,
+        };
+        let err = transform_mesh(&transform, &mesh).expect_err("PROJ should fail");
+        assert!(err.contains("PROJ"), "unexpected error: {err}");
     }
 
     #[test]

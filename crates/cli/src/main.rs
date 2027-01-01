@@ -15,7 +15,7 @@ use img2mesh_core::{
     geospatial::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
         compute_gcp_residuals, fit_transform_parameters, fit_transform_parameters_weighted,
-        transform_point_cloud, validate_crs,
+        transform_mesh, transform_point_cloud, validate_crs,
     },
     jobs::{JobQueue, JobState, execute_job},
     mesh_generation::generate_mesh,
@@ -1006,33 +1006,80 @@ fn main() -> Result<()> {
             validate_crs(&geotransform.target_crs)
                 .map_err(|error| anyhow::anyhow!("target CRS invalid: {error}"))?;
 
-            let cloud = load_point_cloud_file(&input)?;
-            let georeferenced = transform_point_cloud(&geotransform, &cloud)
-                .map_err(|error| anyhow::anyhow!("georeferencing transform failed: {error}"))?;
+            let input_data =
+                fs::read(&input).with_context(|| format!("could not read {}", input.display()))?;
+            let mesh_format = detect_mesh_format(&input_data);
 
-            if let Some(gcp_path) = &gcps {
-                let gcp_contents = fs::read_to_string(gcp_path)
-                    .with_context(|| format!("could not read {}", gcp_path.display()))?;
-                let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
-                    .with_context(|| {
-                        format!("invalid GCP observations JSON in {}", gcp_path.display())
-                    })?;
-                let report = compute_gcp_residuals(&geotransform, &observations)
-                    .map_err(|error| anyhow::anyhow!("GCP residual computation failed: {error}"))?;
+            if let Some(format) = mesh_format {
+                let imported = parse_mesh(&input_data, format)
+                    .map_err(|error| anyhow::anyhow!("mesh parse failed: {error}"))?;
+                let mesh = img2mesh_core::relief::TriangleMesh {
+                    vertices: imported
+                        .vertices
+                        .iter()
+                        .map(|vertex| [vertex[0] as f32, vertex[1] as f32, vertex[2] as f32])
+                        .collect(),
+                    triangles: imported.triangles,
+                };
+                let georeferenced = transform_mesh(&geotransform, &mesh)
+                    .map_err(|error| anyhow::anyhow!("georeferencing transform failed: {error}"))?;
+
+                if let Some(gcp_path) = &gcps {
+                    let gcp_contents = fs::read_to_string(gcp_path)
+                        .with_context(|| format!("could not read {}", gcp_path.display()))?;
+                    let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
+                        .with_context(|| {
+                            format!("invalid GCP observations JSON in {}", gcp_path.display())
+                        })?;
+                    let report =
+                        compute_gcp_residuals(&geotransform, &observations).map_err(|error| {
+                            anyhow::anyhow!("GCP residual computation failed: {error}")
+                        })?;
+                    println!(
+                        "GCP residuals over {} observations: RMS {:.4}, mean {:.4}, max {:.4}",
+                        report.point_count, report.rms, report.mean, report.max
+                    );
+                }
+
+                write_mesh_file(&georeferenced, &output)?;
                 println!(
-                    "GCP residuals over {} observations: RMS {:.4}, mean {:.4}, max {:.4}",
-                    report.point_count, report.rms, report.mean, report.max
+                    "Georeferenced {} vertices into '{}' via {} transform; output at {}",
+                    georeferenced.vertices.len(),
+                    geotransform.target_crs.name,
+                    transform_type_name(&geotransform.transform_type),
+                    output.display()
+                );
+            } else {
+                let cloud = load_point_cloud_file(&input)?;
+                let georeferenced = transform_point_cloud(&geotransform, &cloud)
+                    .map_err(|error| anyhow::anyhow!("georeferencing transform failed: {error}"))?;
+
+                if let Some(gcp_path) = &gcps {
+                    let gcp_contents = fs::read_to_string(gcp_path)
+                        .with_context(|| format!("could not read {}", gcp_path.display()))?;
+                    let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
+                        .with_context(|| {
+                            format!("invalid GCP observations JSON in {}", gcp_path.display())
+                        })?;
+                    let report =
+                        compute_gcp_residuals(&geotransform, &observations).map_err(|error| {
+                            anyhow::anyhow!("GCP residual computation failed: {error}")
+                        })?;
+                    println!(
+                        "GCP residuals over {} observations: RMS {:.4}, mean {:.4}, max {:.4}",
+                        report.point_count, report.rms, report.mean, report.max
+                    );
+                }
+
+                write_point_cloud_file(&georeferenced, &output)?;
+                println!(
+                    "Georeferenced {} points into '{}' via {} transform; output at {}",
+                    georeferenced.positions.len(),
+                    georeferenced.coordinate_frame,
+                    transform_type_name(&geotransform.transform_type),
+                    output.display()
                 );
             }
-
-            write_point_cloud_file(&georeferenced, &output)?;
-            println!(
-                "Georeferenced {} points into '{}' via {} transform; output at {}",
-                georeferenced.positions.len(),
-                georeferenced.coordinate_frame,
-                transform_type_name(&geotransform.transform_type),
-                output.display()
-            );
         }
         Command::FitTransform {
             gcps,
@@ -1326,6 +1373,29 @@ fn load_point_cloud_file(path: &Path) -> Result<DensePointCloud> {
         let imported = parse_point_cloud(&data, PointCloudFormat::Xyz)
             .map_err(|error| anyhow::anyhow!("XYZ parse failed: {error}"))?;
         Ok(imported.to_dense(&frame))
+    }
+}
+
+/// Write a triangle mesh as OBJ or STL selected by the output file extension.
+fn write_mesh_file(mesh: &img2mesh_core::relief::TriangleMesh, path: &Path) -> Result<()> {
+    let extension = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(|ext| ext.to_ascii_lowercase())
+        .unwrap_or_default();
+    match extension.as_str() {
+        "obj" => fs::write(path, mesh.to_obj())
+            .with_context(|| format!("could not write {}", path.display())),
+        "stl" => {
+            let vertices: Vec<[f64; 3]> = mesh
+                .vertices
+                .iter()
+                .map(|vertex| [vertex[0] as f64, vertex[1] as f64, vertex[2] as f64])
+                .collect();
+            fs::write(path, export_stl_parts(&vertices, &mesh.triangles))
+                .with_context(|| format!("could not write {}", path.display()))
+        }
+        other => bail!("unsupported output extension '.{other}' (expected obj or stl)"),
     }
 }
 

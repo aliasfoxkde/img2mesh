@@ -430,6 +430,64 @@ fn fit_transform_weighted_uses_accuracy_priors() {
 }
 
 #[test]
+fn georeference_transforms_mesh_input() {
+    let dir = temp_dir("georeference-mesh");
+    // OBJ mesh: unit triangle.
+    let mesh = dir.join("mesh.obj");
+    fs::write(
+        &mesh,
+        "o mesh\nv 0.0 0.0 0.0\nv 1.0 0.0 0.0\nv 0.0 1.0 0.0\nf 1 2 3\n",
+    )
+    .unwrap();
+
+    // Affine transform: scale 2, translate +10/+20/+30.
+    let transform = dir.join("transform.json");
+    fs::write(
+        &transform,
+        r#"{
+            "source_crs": {"epsg_code": null, "name": "Source frame", "crs_type": "local", "wkt": null, "proj_string": null},
+            "target_crs": {"epsg_code": null, "name": "Target frame", "crs_type": "local", "wkt": null, "proj_string": null},
+            "transform_type": "affine",
+            "parameters": [[2.0, 0.0, 0.0, 10.0], [0.0, 2.0, 0.0, 20.0], [0.0, 0.0, 2.0, 30.0]],
+            "residual_error_m": null
+        }"#,
+    )
+    .unwrap();
+
+    let output = run_in(
+        &dir,
+        &[
+            "georeference",
+            "--input",
+            "mesh.obj",
+            "--transform",
+            "transform.json",
+            "--output",
+            "georeferenced.obj",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    assert!(stdout_of(&output).contains("Georeferenced 3 vertices"));
+
+    let georeferenced = fs::read_to_string(dir.join("georeferenced.obj")).unwrap();
+    // Vertices transformed: (0,0,0)→(10,20,30), (1,0,0)→(12,20,30), (0,1,0)→(10,22,30).
+    assert!(
+        georeferenced.contains("v 10.000000 20.000000 30.000000"),
+        "{georeferenced}"
+    );
+    assert!(
+        georeferenced.contains("v 12.000000 20.000000 30.000000"),
+        "{georeferenced}"
+    );
+    assert!(
+        georeferenced.contains("v 10.000000 22.000000 30.000000"),
+        "{georeferenced}"
+    );
+    assert!(georeferenced.contains("f 1 2 3"), "{georeferenced}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn georeference_round_trip_with_fitted_transform() {
     let dir = temp_dir("georeference");
     // Five exact GCPs so the affine fit has zero residual.
