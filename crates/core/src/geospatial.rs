@@ -124,6 +124,11 @@ pub struct GcpObservation {
     pub source_position: [f64; 3],
     /// Position in the target frame (surveyed coordinates).
     pub target_position: [f64; 3],
+    /// Positional accuracy in meters (95% confidence), used as a prior weight
+    /// (inverse variance) when fitting transforms. RTK/PPK fixes are typically
+    /// 0.01-0.05 m; manual GCPs 0.1-1 m. `None` means unweighted.
+    #[serde(default)]
+    pub accuracy_m: Option<f64>,
 }
 
 /// Detailed residual report for georeferencing validation.
@@ -753,6 +758,65 @@ fn validate_point_pairs(
     Ok(())
 }
 
+/// Derive the least-squares weight (inverse variance) for an observation.
+///
+/// RTK/PPK fixes (centimetre accuracy) receive much higher weight than manual
+/// GCPs (metre accuracy). `None` accuracy means unweighted (w = 1).
+pub fn observation_weight(accuracy_m: Option<f64>) -> Result<f64, String> {
+    match accuracy_m {
+        None => Ok(1.0),
+        Some(accuracy) if accuracy.is_finite() && accuracy > 0.0 => Ok(1.0 / (accuracy * accuracy)),
+        Some(accuracy) => Err(format!(
+            "Observation accuracy {accuracy} m must be positive"
+        )),
+    }
+}
+
+/// Fit an affine 3×4 transform with per-observation weights by least squares.
+///
+/// Each output coordinate is solved independently from the weighted normal
+/// equations of the design matrix `[x, y, z, 1]`. Requires at least 4 point
+/// pairs and one positive finite weight per pair.
+pub fn fit_affine_transform_weighted(
+    source: &[[f64; 3]],
+    target: &[[f64; 3]],
+    weights: &[f64],
+) -> Result<[[f64; 4]; 3], String> {
+    validate_point_pairs(source, target, 4)?;
+    if weights.len() != source.len() {
+        return Err(format!(
+            "Weight count mismatch: {} weights vs {} point pairs",
+            weights.len(),
+            source.len()
+        ));
+    }
+    for (index, weight) in weights.iter().enumerate() {
+        if !weight.is_finite() || *weight <= 0.0 {
+            return Err(format!(
+                "Weight {weight} at index {index} must be positive and finite"
+            ));
+        }
+    }
+
+    let mut matrix = [[0.0f64; 4]; 3];
+    for coordinate in 0..3 {
+        let mut normal = vec![vec![0.0f64; 4]; 4];
+        let mut rhs = vec![0.0f64; 4];
+        for ((src, tgt), &weight) in source.iter().zip(target.iter()).zip(weights.iter()) {
+            let row = [src[0], src[1], src[2], 1.0];
+            for r in 0..4 {
+                rhs[r] += weight * row[r] * tgt[coordinate];
+                for c in 0..4 {
+                    normal[r][c] += weight * row[r] * row[c];
+                }
+            }
+        }
+        let solution = solve_linear_system(normal, rhs)?;
+        matrix[coordinate] = [solution[0], solution[1], solution[2], solution[3]];
+    }
+    Ok(matrix)
+}
+
 /// Fit an affine 3×4 transform mapping source points to target points by least squares.
 ///
 /// Each output coordinate is solved independently from the normal equations of
@@ -761,25 +825,8 @@ pub fn fit_affine_transform(
     source: &[[f64; 3]],
     target: &[[f64; 3]],
 ) -> Result<[[f64; 4]; 3], String> {
-    validate_point_pairs(source, target, 4)?;
-
-    let mut matrix = [[0.0f64; 4]; 3];
-    for coordinate in 0..3 {
-        let mut normal = vec![vec![0.0f64; 4]; 4];
-        let mut rhs = vec![0.0f64; 4];
-        for (src, tgt) in source.iter().zip(target.iter()) {
-            let row = [src[0], src[1], src[2], 1.0];
-            for r in 0..4 {
-                rhs[r] += row[r] * tgt[coordinate];
-                for c in 0..4 {
-                    normal[r][c] += row[r] * row[c];
-                }
-            }
-        }
-        let solution = solve_linear_system(normal, rhs)?;
-        matrix[coordinate] = [solution[0], solution[1], solution[2], solution[3]];
-    }
-    Ok(matrix)
+    let weights = vec![1.0; source.len()];
+    fit_affine_transform_weighted(source, target, &weights)
 }
 
 /// Apply Helmert parameters `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]` to a point.
@@ -797,13 +844,33 @@ fn apply_helmert_values(params: &[f64; 7], point: [f64; 3]) -> [f64; 3] {
 }
 
 /// Fit a Helmert 7-parameter transform `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]`
-/// from source/target point pairs using Gauss-Newton iteration with a numerical
-/// Jacobian.
+/// with per-observation weights from source/target point pairs using
+/// Gauss-Newton iteration with a numerical Jacobian.
 ///
-/// The initial estimate aligns centroids and matches RMS radii for scale.
-/// Requires at least 3 point pairs.
-pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result<[f64; 7], String> {
+/// Residuals and Jacobian rows are scaled by the square root of each
+/// observation's weight, so high-accuracy observations (RTK/PPK) dominate the
+/// fit. The initial estimate aligns centroids and matches RMS radii for scale.
+/// Requires at least 3 point pairs and one positive finite weight per pair.
+pub fn fit_helmert_transform_weighted(
+    source: &[[f64; 3]],
+    target: &[[f64; 3]],
+    weights: &[f64],
+) -> Result<[f64; 7], String> {
     validate_point_pairs(source, target, 3)?;
+    if weights.len() != source.len() {
+        return Err(format!(
+            "Weight count mismatch: {} weights vs {} point pairs",
+            weights.len(),
+            source.len()
+        ));
+    }
+    for (index, weight) in weights.iter().enumerate() {
+        if !weight.is_finite() || *weight <= 0.0 {
+            return Err(format!(
+                "Weight {weight} at index {index} must be positive and finite"
+            ));
+        }
+    }
 
     let count = source.len() as f64;
     let source_centroid: [f64; 3] = [
@@ -858,12 +925,13 @@ pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result
         source
             .iter()
             .zip(target.iter())
-            .map(|(src, tgt)| {
+            .zip(weights.iter())
+            .map(|((src, tgt), &weight)| {
                 let transformed = apply_helmert_values(params, *src);
                 let dx = transformed[0] - tgt[0];
                 let dy = transformed[1] - tgt[1];
                 let dz = transformed[2] - tgt[2];
-                dx * dx + dy * dy + dz * dz
+                weight * (dx * dx + dy * dy + dz * dz)
             })
             .sum::<f64>()
     };
@@ -878,12 +946,18 @@ pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result
             let mut minus = params;
             plus[parameter] += step;
             minus[parameter] -= step;
-            for (index, (src, _)) in source.iter().zip(target.iter()).enumerate() {
+            for (index, ((src, _), &weight)) in source
+                .iter()
+                .zip(target.iter())
+                .zip(weights.iter())
+                .enumerate()
+            {
+                let scale = weight.sqrt();
                 let transformed_plus = apply_helmert_values(&plus, *src);
                 let transformed_minus = apply_helmert_values(&minus, *src);
                 for coordinate in 0..3 {
-                    jacobian[index * 3 + coordinate][parameter] = (transformed_plus[coordinate]
-                        - transformed_minus[coordinate])
+                    jacobian[index * 3 + coordinate][parameter] = scale
+                        * (transformed_plus[coordinate] - transformed_minus[coordinate])
                         / (2.0 * step);
                 }
             }
@@ -893,12 +967,14 @@ pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result
         let residual: Vec<f64> = source
             .iter()
             .zip(target.iter())
-            .flat_map(|(src, tgt)| {
+            .zip(weights.iter())
+            .flat_map(|((src, tgt), &weight)| {
                 let transformed = apply_helmert_values(&params, *src);
+                let scale = weight.sqrt();
                 [
-                    transformed[0] - tgt[0],
-                    transformed[1] - tgt[1],
-                    transformed[2] - tgt[2],
+                    scale * (transformed[0] - tgt[0]),
+                    scale * (transformed[1] - tgt[1]),
+                    scale * (transformed[2] - tgt[2]),
                 ]
             })
             .collect();
@@ -931,6 +1007,17 @@ pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result
     Ok(params)
 }
 
+/// Fit a Helmert 7-parameter transform `[tx, ty, tz, rx_deg, ry_deg, rz_deg, scale]`
+/// from source/target point pairs using Gauss-Newton iteration with a numerical
+/// Jacobian.
+///
+/// The initial estimate aligns centroids and matches RMS radii for scale.
+/// Requires at least 3 point pairs.
+pub fn fit_helmert_transform(source: &[[f64; 3]], target: &[[f64; 3]]) -> Result<[f64; 7], String> {
+    let weights = vec![1.0; source.len()];
+    fit_helmert_transform_weighted(source, target, &weights)
+}
+
 /// Fit transform parameters from ground-control observations.
 ///
 /// Returns the JSON parameters for the requested transform type: a 3×4 matrix
@@ -943,7 +1030,6 @@ pub fn fit_transform_parameters(
     if observations.is_empty() {
         return Err("Cannot fit transform from empty GCP observation set".to_string());
     }
-
     let source: Vec<[f64; 3]> = observations
         .iter()
         .map(|observation| observation.source_position)
@@ -952,14 +1038,52 @@ pub fn fit_transform_parameters(
         .iter()
         .map(|observation| observation.target_position)
         .collect();
+    let weights = vec![1.0; observations.len()];
+    fit_transform_from_points(&source, &target, &weights, transform_type)
+}
 
+/// Fit transform parameters from ground-control observations, weighting each
+/// observation by its declared accuracy (inverse variance).
+///
+/// This is the RTK/PPK prior path: centimetre-accurate RTK/PPK fixes dominate
+/// the fit over metre-accurate manual GCPs. Observations without `accuracy_m`
+/// contribute unit weight.
+pub fn fit_transform_parameters_weighted(
+    observations: &[GcpObservation],
+    transform_type: TransformType,
+) -> Result<serde_json::Value, String> {
+    if observations.is_empty() {
+        return Err("Cannot fit transform from empty GCP observation set".to_string());
+    }
+    let source: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.source_position)
+        .collect();
+    let target: Vec<[f64; 3]> = observations
+        .iter()
+        .map(|observation| observation.target_position)
+        .collect();
+    let weights: Vec<f64> = observations
+        .iter()
+        .map(|observation| observation_weight(observation.accuracy_m))
+        .collect::<Result<Vec<f64>, String>>()?;
+    fit_transform_from_points(&source, &target, &weights, transform_type)
+}
+
+/// Dispatch a weighted fit to the affine or Helmert solver.
+fn fit_transform_from_points(
+    source: &[[f64; 3]],
+    target: &[[f64; 3]],
+    weights: &[f64],
+    transform_type: TransformType,
+) -> Result<serde_json::Value, String> {
     match transform_type {
         TransformType::Affine => {
-            let matrix = fit_affine_transform(&source, &target)?;
+            let matrix = fit_affine_transform_weighted(source, target, weights)?;
             Ok(serde_json::json!(matrix))
         }
         TransformType::Helmert => {
-            let params = fit_helmert_transform(&source, &target)?;
+            let params = fit_helmert_transform_weighted(source, target, weights)?;
             Ok(serde_json::json!(params))
         }
         TransformType::Identity => {
@@ -1368,11 +1492,13 @@ mod tests {
                 gcp_id: "gcp-1".to_string(),
                 source_position: [0.0, 0.0, 0.0],
                 target_position: [10.0, 20.0, 30.0],
+                accuracy_m: None,
             },
             GcpObservation {
                 gcp_id: "gcp-2".to_string(),
                 source_position: [1.0, 2.0, 3.0],
                 target_position: [11.0, 23.0, 33.0],
+                accuracy_m: None,
             },
         ];
         let report = compute_gcp_residuals(&transform, &observations).unwrap();
@@ -1472,21 +1598,25 @@ mod tests {
                 gcp_id: "a".to_string(),
                 source_position: [0.0, 0.0, 0.0],
                 target_position: [10.0, 20.0, 30.0],
+                accuracy_m: None,
             },
             GcpObservation {
                 gcp_id: "b".to_string(),
                 source_position: [1.0, 0.0, 0.0],
                 target_position: [10.0, 30.0, 30.0],
+                accuracy_m: None,
             },
             GcpObservation {
                 gcp_id: "c".to_string(),
                 source_position: [0.0, 1.0, 0.0],
                 target_position: [9.0, 20.0, 30.0],
+                accuracy_m: None,
             },
             GcpObservation {
                 gcp_id: "d".to_string(),
                 source_position: [0.0, 0.0, 1.0],
                 target_position: [10.0, 20.0, 40.0],
+                accuracy_m: None,
             },
         ];
 
@@ -1525,6 +1655,7 @@ mod tests {
                 gcp_id: format!("gcp-{index}"),
                 source_position: *src,
                 target_position: *tgt,
+                accuracy_m: None,
             })
             .collect();
 
@@ -1728,5 +1859,238 @@ mod tests {
         path.waypoints[0].timestamp = String::new();
         let err = validate_flight_path(&path).expect_err("empty timestamp should fail");
         assert!(err.contains("timestamp"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_observation_weight_derivation() {
+        assert_eq!(observation_weight(None).unwrap(), 1.0);
+        // RTK fix at 2 cm → w = 1/0.02² = 2500
+        assert!((observation_weight(Some(0.02)).unwrap() - 2500.0).abs() < 1e-6);
+        // Manual GCP at 1 m → w = 1
+        assert!((observation_weight(Some(1.0)).unwrap() - 1.0).abs() < 1e-12);
+        assert!(observation_weight(Some(0.0)).is_err());
+        assert!(observation_weight(Some(-1.0)).is_err());
+        assert!(observation_weight(Some(f64::NAN)).is_err());
+    }
+
+    #[test]
+    fn test_fit_affine_transform_weighted_unit_weights_match_unweighted() {
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| [point[0] * 2.0 + 1.0, point[1] * 0.5 - 2.0, point[2] + 3.0])
+            .collect();
+        let unweighted = fit_affine_transform(&source, &target).unwrap();
+        let weights = vec![1.0; source.len()];
+        let weighted = fit_affine_transform_weighted(&source, &target, &weights).unwrap();
+        for row in 0..3 {
+            for col in 0..4 {
+                assert!((unweighted[row][col] - weighted[row][col]).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn test_fit_affine_transform_weighted_rejects_bad_weights() {
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let target = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        let err = fit_affine_transform_weighted(&source, &target, &[1.0, 1.0])
+            .expect_err("weight count mismatch should fail");
+        assert!(
+            err.contains("Weight count mismatch"),
+            "unexpected error: {err}"
+        );
+        let err = fit_affine_transform_weighted(&source, &target, &[1.0, 1.0, 1.0, 0.0])
+            .expect_err("zero weight should fail");
+        assert!(err.contains("must be positive"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_weighted_affine_fit_prefers_accurate_observations() {
+        // True transform: scale 2 + translation. Four clean points determine
+        // the 12 affine parameters exactly; a fifth point carries 5 m of noise.
+        let true_matrix = [
+            [2.0, 0.0, 0.0, 10.0],
+            [0.0, 2.0, 0.0, 20.0],
+            [0.0, 0.0, 2.0, 30.0],
+        ];
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| {
+                [
+                    true_matrix[0][0] * point[0] + true_matrix[0][3],
+                    true_matrix[1][1] * point[1] + true_matrix[1][3],
+                    true_matrix[2][2] * point[2] + true_matrix[2][3],
+                ]
+            })
+            .collect();
+        // Noise on the last point only.
+        let mut noisy_target = target.clone();
+        noisy_target[4][2] += 5.0;
+
+        // RTK-grade accuracy (2 cm) on clean points, manual-grade (100 m) on the noisy one.
+        let weights = [2500.0, 2500.0, 2500.0, 2500.0, 1.0 / 10000.0];
+        let weighted = fit_affine_transform_weighted(&source, &noisy_target, &weights).unwrap();
+        for row in 0..3 {
+            for col in 0..4 {
+                assert!(
+                    (weighted[row][col] - true_matrix[row][col]).abs() < 1e-6,
+                    "weighted matrix[{row}][{col}] = {}",
+                    weighted[row][col]
+                );
+            }
+        }
+
+        // Unweighted fit is pulled by the noisy point.
+        let unweighted = fit_affine_transform(&source, &noisy_target).unwrap();
+        let unweighted_error: f64 = unweighted
+            .iter()
+            .zip(true_matrix.iter())
+            .flat_map(|(a, b)| a.iter().zip(b.iter()))
+            .map(|(a, b)| (a - b).abs())
+            .sum();
+        assert!(
+            unweighted_error > 1e-3,
+            "unweighted error {unweighted_error}"
+        );
+    }
+
+    #[test]
+    fn test_weighted_helmert_fit_prefers_accurate_observations() {
+        // True Helmert: translation + uniform scale 2.
+        let true_params = [10.0, 20.0, 30.0, 0.0, 0.0, 0.0, 2.0];
+        let source = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+        ];
+        let target: Vec<[f64; 3]> = source
+            .iter()
+            .map(|point| apply_helmert_values(&true_params, *point))
+            .collect();
+        let mut noisy_target = target.clone();
+        noisy_target[4][2] += 5.0;
+
+        let weights = [2500.0, 2500.0, 2500.0, 2500.0, 1.0 / 10000.0];
+        let weighted = fit_helmert_transform_weighted(&source, &noisy_target, &weights).unwrap();
+        let unweighted = fit_helmert_transform(&source, &noisy_target).unwrap();
+
+        // Prediction error at the four clean points: weighted must beat unweighted.
+        let clean_error = |params: &[f64; 7]| -> f64 {
+            source[..4]
+                .iter()
+                .zip(target.iter())
+                .map(|(src, tgt)| {
+                    let transformed = apply_helmert_values(params, *src);
+                    let dx = transformed[0] - tgt[0];
+                    let dy = transformed[1] - tgt[1];
+                    let dz = transformed[2] - tgt[2];
+                    (dx * dx + dy * dy + dz * dz).sqrt()
+                })
+                .sum::<f64>()
+        };
+        assert!(
+            clean_error(&weighted) < clean_error(&unweighted),
+            "weighted {} vs unweighted {}",
+            clean_error(&weighted),
+            clean_error(&unweighted)
+        );
+        assert!(
+            clean_error(&weighted) < 1e-3,
+            "weighted clean error {}",
+            clean_error(&weighted)
+        );
+    }
+
+    #[test]
+    fn test_fit_transform_parameters_weighted_dispatch() {
+        let observations = vec![
+            GcpObservation {
+                gcp_id: "rtk-1".to_string(),
+                source_position: [0.0, 0.0, 0.0],
+                target_position: [10.0, 20.0, 30.0],
+                accuracy_m: Some(0.02),
+            },
+            GcpObservation {
+                gcp_id: "rtk-2".to_string(),
+                source_position: [1.0, 0.0, 0.0],
+                target_position: [12.0, 20.0, 30.0],
+                accuracy_m: Some(0.02),
+            },
+            GcpObservation {
+                gcp_id: "manual-1".to_string(),
+                source_position: [0.0, 1.0, 0.0],
+                target_position: [10.0, 22.0, 30.0],
+                accuracy_m: Some(1.0),
+            },
+            GcpObservation {
+                gcp_id: "manual-2".to_string(),
+                source_position: [0.0, 0.0, 1.0],
+                target_position: [10.0, 20.0, 32.0],
+                accuracy_m: Some(1.0),
+            },
+        ];
+
+        let affine =
+            fit_transform_parameters_weighted(&observations, TransformType::Affine).unwrap();
+        assert!(affine.is_array());
+        assert_eq!(affine.as_array().unwrap().len(), 3);
+
+        let helmert =
+            fit_transform_parameters_weighted(&observations, TransformType::Helmert).unwrap();
+        assert_eq!(helmert.as_array().unwrap().len(), 7);
+
+        assert!(fit_transform_parameters_weighted(&observations, TransformType::Identity).is_err());
+        assert!(fit_transform_parameters_weighted(&observations, TransformType::Proj).is_err());
+        assert!(fit_transform_parameters_weighted(&[], TransformType::Affine).is_err());
+
+        // Invalid accuracy is rejected.
+        let bad = vec![GcpObservation {
+            gcp_id: "bad".to_string(),
+            source_position: [0.0, 0.0, 0.0],
+            target_position: [0.0, 0.0, 0.0],
+            accuracy_m: Some(0.0),
+        }];
+        let err = fit_transform_parameters_weighted(&bad, TransformType::Affine)
+            .expect_err("zero accuracy should fail");
+        assert!(err.contains("must be positive"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_gcp_observation_accuracy_serde_default() {
+        // Old records without accuracy_m must deserialize as unweighted.
+        let json =
+            r#"{"gcp_id":"old","source_position":[0.0,0.0,0.0],"target_position":[1.0,2.0,3.0]}"#;
+        let observation: GcpObservation = serde_json::from_str(json).unwrap();
+        assert_eq!(observation.accuracy_m, None);
+
+        let with_accuracy = r#"{"gcp_id":"new","source_position":[0.0,0.0,0.0],"target_position":[1.0,2.0,3.0],"accuracy_m":0.02}"#;
+        let observation: GcpObservation = serde_json::from_str(with_accuracy).unwrap();
+        assert_eq!(observation.accuracy_m, Some(0.02));
     }
 }
