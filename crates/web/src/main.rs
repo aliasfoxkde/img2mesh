@@ -905,6 +905,169 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    let on_export_archive = move |_| {
+        wasm_bindgen_futures::spawn_local(async move {
+            let Some(project_id) = current_project_id.get() else {
+                set_project_status.set("Save the project before exporting an archive".into());
+                return;
+            };
+            let loaded = match persistence::load_project(&project_id).await {
+                Ok(loaded) => loaded,
+                Err(e) => {
+                    set_project_status.set(format!("Archive export failed: {e}"));
+                    return;
+                }
+            };
+            // Remap stored files (keyed by file name) to the archive layout
+            // `captures/<capture-id>/<file-name>`.
+            let paths: Vec<String> = loaded
+                .manifest
+                .captures
+                .iter()
+                .map(|capture| format!("captures/{}/{}", capture.id, capture.file_name))
+                .collect();
+            let mut archive_files: Vec<img2mesh_core::ArchiveFile<'_>> = Vec::new();
+            let mut missing = Vec::new();
+            for (capture, path) in loaded.manifest.captures.iter().zip(paths.iter()) {
+                match loaded
+                    .files
+                    .iter()
+                    .find(|(stored_path, _)| stored_path == &capture.file_name)
+                {
+                    Some((_, bytes)) => {
+                        archive_files.push(img2mesh_core::ArchiveFile { path, bytes })
+                    }
+                    None => missing.push(capture.file_name.clone()),
+                }
+            }
+            if !missing.is_empty() {
+                set_project_status.set(format!(
+                    "Archive export failed: missing capture files: {}",
+                    missing.join(", ")
+                ));
+                return;
+            }
+            match img2mesh_core::build_project_archive(&loaded.manifest, &archive_files) {
+                Ok(zip_bytes) => {
+                    let file_name = format!(
+                        "{}-project.img2mesh.zip",
+                        sanitize_file_name(Some(&loaded.manifest.name))
+                            .unwrap_or_else(|| "img2mesh".into())
+                    );
+                    match download_bytes(&file_name, &zip_bytes) {
+                        Ok(()) => set_project_status.set(format!(
+                            "Exported archive: {file_name} ({} bytes)",
+                            zip_bytes.len()
+                        )),
+                        Err(e) => set_project_status.set(format!("Archive download failed: {e}")),
+                    }
+                }
+                Err(e) => set_project_status.set(format!("Archive export failed: {e}")),
+            }
+        });
+    };
+    let on_import_archive_changed = move |event: Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(file) = input.files().and_then(|files| files.item(0)) else {
+            return;
+        };
+        let file_name = file.name();
+        wasm_bindgen_futures::spawn_local(async move {
+            let bytes = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                Ok(array_buffer) => js_sys::Uint8Array::new(&array_buffer).to_vec(),
+                Err(_) => {
+                    set_project_status.set(format!("Import failed: could not read {file_name}"));
+                    return;
+                }
+            };
+            let archive = match img2mesh_core::read_project_archive(&bytes) {
+                Ok(archive) => archive,
+                Err(e) => {
+                    set_project_status.set(format!("Import failed: {file_name}: {e}"));
+                    return;
+                }
+            };
+            // Import as a new project with a fresh ID so archives never
+            // overwrite an existing project silently.
+            let project_id = format!("project-{}", js_sys::Date::now() as i64);
+            let mut manifest = archive.manifest.clone();
+            manifest.project_id = project_id.clone();
+            // IndexedDB stores files keyed by file name (what the reopen
+            // handler expects); archive paths are remapped back here.
+            let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+            for capture in &manifest.captures {
+                match archive.captures.get(&capture.id) {
+                    Some(capture_bytes) => {
+                        files.push((capture.file_name.clone(), capture_bytes.clone()))
+                    }
+                    None => {
+                        set_project_status.set(format!(
+                            "Import failed: capture {} has no stored file",
+                            capture.id
+                        ));
+                        return;
+                    }
+                }
+            }
+            if let Err(e) = persistence::save_project(&manifest, &files).await {
+                set_project_status.set(format!("Import failed to save: {e}"));
+                return;
+            }
+            // Mirror the captures into OPFS asset storage.
+            let mut stored = 0;
+            for capture in &manifest.captures {
+                if let Some(capture_bytes) = archive.captures.get(&capture.id)
+                    && asset_storage::write_asset(&project_id, capture_bytes)
+                        .await
+                        .is_ok()
+                {
+                    stored += 1;
+                }
+            }
+            // Load the imported captures into the working set.
+            let mut decoded = Vec::new();
+            let mut names = Vec::new();
+            let mut decode_errors = Vec::new();
+            for (name, capture_bytes) in &files {
+                match decode_image(capture_bytes) {
+                    Ok(img) => {
+                        decoded.push(img);
+                        names.push(name.clone());
+                    }
+                    Err(e) => decode_errors.push(format!("{name}: {e}")),
+                }
+            }
+            set_current_project_id.set(Some(project_id.clone()));
+            set_project_name.set(manifest.name.clone());
+            set_decoded_images.set(decoded.clone());
+            set_decoded_names.set(names.clone());
+            set_capture_names.set(names);
+            set_image_decode_status.set(format!(
+                "Imported {} image(s) from {file_name}",
+                decoded.len()
+            ));
+            let mut status = format!(
+                "Imported: {} ({} captures, {stored} asset(s) stored)",
+                manifest.name,
+                manifest.captures.len()
+            );
+            if !decode_errors.is_empty() {
+                status.push_str(&format!(" Decode errors: {}.", decode_errors.join(", ")));
+            }
+            set_project_status.set(status);
+            if let Ok(projects) = persistence::list_projects().await {
+                set_saved_projects.set(projects)
+            }
+            if let Ok(quota) = asset_storage::inspect_storage().await {
+                set_storage_quota.set(Some(quota))
+            }
+        });
+    };
     let on_save_assets = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
             let project_id = match current_project_id.get() {
@@ -1734,6 +1897,9 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"PROJECT ACTIONS"</span></div>
                     <button class="button button-secondary" on:click=on_save_project>"Save project"</button>
+                    <button class="button button-secondary" on:click=on_export_archive>"Export archive"</button>
+                    <label class="button button-secondary" for="archive-input">"Import archive"</label>
+                    <input id="archive-input" class="visually-hidden" type="file" accept=".zip" on:change=on_import_archive_changed />
                     <button class="button button-secondary" on:click=on_load_projects>"Refresh saved projects"</button>
                     <div class="project-status" aria-live="polite">{move || project_status.get()}</div>
                     {move || {
