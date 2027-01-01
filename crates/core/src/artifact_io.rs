@@ -30,6 +30,7 @@ pub enum ArtifactIoError {
 pub enum PointCloudFormat {
     Ply,
     Xyz,
+    Pcd,
 }
 
 /// Mesh interchange formats.
@@ -156,6 +157,7 @@ pub fn parse_point_cloud(
     match format {
         PointCloudFormat::Ply => parse_ply_point_cloud(data),
         PointCloudFormat::Xyz => parse_xyz(data),
+        PointCloudFormat::Pcd => parse_pcd(data),
     }
 }
 
@@ -209,6 +211,361 @@ fn parse_xyz(data: &[u8]) -> Result<ImportedPointCloud, ArtifactIoError> {
         normals: Vec::new(),
         format: PointCloudFormat::Xyz,
     })
+}
+
+/// Parse a PCD (Point Cloud Data) file — ascii or binary layout.
+///
+/// Supports the PCL header vocabulary (`VERSION`, `FIELDS`, `SIZE`, `TYPE`,
+/// `COUNT`, `WIDTH`, `HEIGHT`, `VIEWPOINT`, `POINTS`, `DATA`). Recognized
+/// fields: `x`/`y`/`z` positions, `rgb` packed color (uint32 `0xRRGGBB`, or a
+/// float whose bit pattern is that uint32) and `normal_x`/`normal_y`/`normal_z`
+/// (or `nx`/`ny`/`nz`) normals. Other fields (intensity, label, padding) are
+/// skipped. Organized clouds (`HEIGHT > 1`) are read row-major as a flat list.
+/// `binary_compressed` (LZF) is rejected as unsupported.
+fn parse_pcd(data: &[u8]) -> Result<ImportedPointCloud, ArtifactIoError> {
+    // Header: lines up to and including DATA.
+    let mut fields: Vec<String> = Vec::new();
+    let mut sizes: Vec<usize> = Vec::new();
+    let mut types: Vec<u8> = Vec::new();
+    let mut counts: Vec<usize> = Vec::new();
+    let mut points = 0usize;
+    let mut data_format: Option<String> = None;
+    let mut header_end = None;
+
+    let text_end = data.len().min(64 * 1024);
+    let mut cursor = 0usize;
+    while cursor < text_end {
+        let line_end = data[cursor..]
+            .iter()
+            .position(|b| *b == b'\n')
+            .map(|p| cursor + p)
+            .unwrap_or(data.len());
+        let line = std::str::from_utf8(&data[cursor..line_end])
+            .map_err(|_| ArtifactIoError::Malformed("PCD header is not UTF-8".to_string()))?;
+        let line = line.trim();
+        cursor = line_end + 1;
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or("");
+        match key {
+            "FIELDS" => fields = parts.map(|p| p.to_string()).collect(),
+            "SIZE" => {
+                sizes = parts.filter_map(|p| p.parse().ok()).collect();
+            }
+            "TYPE" => {
+                types = parts
+                    .map(|p| match p.as_bytes().first() {
+                        Some(b'I') => b'I',
+                        Some(b'U') => b'U',
+                        Some(b'F') => b'F',
+                        _ => b'?',
+                    })
+                    .collect();
+            }
+            "COUNT" => {
+                counts = parts.filter_map(|p| p.parse().ok()).collect();
+            }
+            "POINTS" => {
+                points = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+            }
+            "DATA" => {
+                data_format = parts.next().map(|p| p.to_string());
+                header_end = Some(cursor);
+                break;
+            }
+            _ => {}
+        }
+    }
+
+    let header_end = header_end
+        .ok_or_else(|| ArtifactIoError::Malformed("PCD header missing DATA line".to_string()))?;
+    if fields.is_empty() || sizes.len() != fields.len() || types.len() != fields.len() {
+        return Err(ArtifactIoError::Malformed(
+            "PCD FIELDS/SIZE/TYPE counts disagree".to_string(),
+        ));
+    }
+    if counts.len() != fields.len() {
+        counts = vec![1; fields.len()];
+    }
+    if !["x", "y", "z"]
+        .iter()
+        .all(|axis| fields.iter().any(|f| f == axis))
+    {
+        return Err(ArtifactIoError::Malformed(
+            "PCD missing x/y/z fields".to_string(),
+        ));
+    }
+    if points == 0 {
+        return Err(ArtifactIoError::Malformed(
+            "PCD contains no points".to_string(),
+        ));
+    }
+    let data_format = data_format
+        .ok_or_else(|| ArtifactIoError::Malformed("PCD DATA format missing".to_string()))?;
+
+    // Record layout: byte offset and component count per field.
+    let mut offsets = Vec::with_capacity(fields.len());
+    let mut record_size = 0usize;
+    for index in 0..fields.len() {
+        offsets.push(record_size);
+        let component_count = counts[index].max(1);
+        record_size += sizes[index].saturating_mul(component_count);
+    }
+
+    let body = &data[header_end..];
+
+    match data_format.as_str() {
+        "ascii" => {
+            let body_text = std::str::from_utf8(body).map_err(|_| {
+                ArtifactIoError::Malformed("PCD ascii body is not UTF-8".to_string())
+            })?;
+            let mut positions = Vec::with_capacity(points);
+            let mut colors = Vec::new();
+            let mut normals = Vec::new();
+            for (line_no, line) in body_text.lines().enumerate() {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    continue;
+                }
+                // Values appear in FIELDS order; consume COUNT values per field.
+                let values: Vec<&str> = trimmed.split_whitespace().collect();
+                let mut cursor = 0usize;
+                let mut position = [0.0; 3];
+                let mut packed_rgb: Option<u32> = None;
+                let mut normal = [0.0; 3];
+                let mut has_normal = false;
+                for index in 0..fields.len() {
+                    let component_count = counts[index].max(1);
+                    let role = field_role(&fields[index]);
+                    if let Some(axis) = role.axis {
+                        let raw = values.get(cursor).ok_or_else(|| {
+                            ArtifactIoError::Malformed(format!(
+                                "line {}: field {} missing",
+                                line_no + 1,
+                                fields[index]
+                            ))
+                        })?;
+                        let value = raw.parse::<f64>().map_err(|_| {
+                            ArtifactIoError::Malformed(format!(
+                                "line {}: bad value for field {}",
+                                line_no + 1,
+                                fields[index]
+                            ))
+                        })?;
+                        match role.kind {
+                            FieldRoleKind::Position => position[axis] = value,
+                            FieldRoleKind::Normal => {
+                                normal[axis] = value;
+                                has_normal = true;
+                            }
+                            FieldRoleKind::Rgb | FieldRoleKind::Other => {}
+                        }
+                    } else if role.kind == FieldRoleKind::Rgb {
+                        let raw = values.get(cursor).ok_or_else(|| {
+                            ArtifactIoError::Malformed(format!("line {}: rgb missing", line_no + 1))
+                        })?;
+                        packed_rgb = Some(pcd_parse_rgb(raw)?);
+                    }
+                    cursor += component_count;
+                }
+                positions.push(position);
+                if let Some(packed) = packed_rgb {
+                    colors.push(pcd_packed_rgb_to_color(packed));
+                }
+                if has_normal {
+                    normals.push([normal[0] as f32, normal[1] as f32, normal[2] as f32]);
+                }
+                if positions.len() >= points {
+                    break;
+                }
+            }
+            if positions.is_empty() {
+                return Err(ArtifactIoError::Malformed(
+                    "PCD ascii body contains no points".to_string(),
+                ));
+            }
+            Ok(ImportedPointCloud {
+                positions,
+                colors,
+                normals,
+                format: PointCloudFormat::Pcd,
+            })
+        }
+        "binary" => {
+            if body.len() < points.saturating_mul(record_size) {
+                return Err(ArtifactIoError::UnexpectedEof);
+            }
+            let mut positions = Vec::with_capacity(points);
+            let mut colors = Vec::new();
+            let mut normals = Vec::new();
+            for point in 0..points {
+                let base = point * record_size;
+                let mut position = [0.0; 3];
+                let mut packed_rgb: Option<u32> = None;
+                let mut normal = [0.0; 3];
+                let mut has_normal = false;
+                for index in 0..fields.len() {
+                    let role = field_role(&fields[index]);
+                    let start = base + offsets[index];
+                    match role.kind {
+                        FieldRoleKind::Position => {
+                            position[role.axis.unwrap()] =
+                                pcd_read_scalar(&body[start..], types[index], sizes[index])?;
+                        }
+                        FieldRoleKind::Normal => {
+                            normal[role.axis.unwrap()] =
+                                pcd_read_scalar(&body[start..], types[index], sizes[index])?;
+                            has_normal = true;
+                        }
+                        FieldRoleKind::Rgb => {
+                            packed_rgb =
+                                Some(pcd_read_raw(&body[start..], types[index], sizes[index])?);
+                        }
+                        FieldRoleKind::Other => {}
+                    }
+                }
+                positions.push(position);
+                if let Some(packed) = packed_rgb {
+                    colors.push(pcd_packed_rgb_to_color(packed));
+                }
+                if has_normal {
+                    normals.push([normal[0] as f32, normal[1] as f32, normal[2] as f32]);
+                }
+            }
+            Ok(ImportedPointCloud {
+                positions,
+                colors,
+                normals,
+                format: PointCloudFormat::Pcd,
+            })
+        }
+        "binary_compressed" => Err(ArtifactIoError::UnsupportedFormat(
+            "PCD binary_compressed (LZF) is not supported".to_string(),
+        )),
+        other => Err(ArtifactIoError::UnsupportedFormat(format!(
+            "PCD DATA format '{other}'"
+        ))),
+    }
+}
+
+/// What a PCD field contributes to the imported cloud.
+#[derive(Clone, Copy)]
+struct FieldRole {
+    kind: FieldRoleKind,
+    /// Axis index for position/normal fields.
+    axis: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FieldRoleKind {
+    Position,
+    Normal,
+    Rgb,
+    Other,
+}
+
+fn field_role(name: &str) -> FieldRole {
+    match name {
+        "x" => FieldRole {
+            kind: FieldRoleKind::Position,
+            axis: Some(0),
+        },
+        "y" => FieldRole {
+            kind: FieldRoleKind::Position,
+            axis: Some(1),
+        },
+        "z" => FieldRole {
+            kind: FieldRoleKind::Position,
+            axis: Some(2),
+        },
+        "normal_x" | "nx" => FieldRole {
+            kind: FieldRoleKind::Normal,
+            axis: Some(0),
+        },
+        "normal_y" | "ny" => FieldRole {
+            kind: FieldRoleKind::Normal,
+            axis: Some(1),
+        },
+        "normal_z" | "nz" => FieldRole {
+            kind: FieldRoleKind::Normal,
+            axis: Some(2),
+        },
+        "rgb" => FieldRole {
+            kind: FieldRoleKind::Rgb,
+            axis: None,
+        },
+        _ => FieldRole {
+            kind: FieldRoleKind::Other,
+            axis: None,
+        },
+    }
+}
+
+/// Read one scalar field from a binary PCD record.
+fn pcd_read_scalar(bytes: &[u8], type_code: u8, size: usize) -> Result<f64, ArtifactIoError> {
+    if bytes.len() < size {
+        return Err(ArtifactIoError::UnexpectedEof);
+    }
+    Ok(match (type_code, size) {
+        (b'F', 4) => f32::from_le_bytes(bytes[0..4].try_into().unwrap()) as f64,
+        (b'F', 8) => f64::from_le_bytes(bytes[0..8].try_into().unwrap()),
+        (b'I', 1) => i8::from_le_bytes(bytes[0..1].try_into().unwrap()) as f64,
+        (b'I', 2) => i16::from_le_bytes(bytes[0..2].try_into().unwrap()) as f64,
+        (b'I', 4) => i32::from_le_bytes(bytes[0..4].try_into().unwrap()) as f64,
+        (b'I', 8) => i64::from_le_bytes(bytes[0..8].try_into().unwrap()) as f64,
+        (b'U', 1) => u8::from_le_bytes(bytes[0..1].try_into().unwrap()) as f64,
+        (b'U', 2) => u16::from_le_bytes(bytes[0..2].try_into().unwrap()) as f64,
+        (b'U', 4) => u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as f64,
+        (b'U', 8) => u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as f64,
+        _ => {
+            return Err(ArtifactIoError::Malformed(format!(
+                "unsupported PCD field type {}/size {size}",
+                type_code as char
+            )));
+        }
+    })
+}
+
+/// Read one raw field (used for packed rgb) as a u32 bit pattern.
+fn pcd_read_raw(bytes: &[u8], type_code: u8, size: usize) -> Result<u32, ArtifactIoError> {
+    if bytes.len() < size {
+        return Err(ArtifactIoError::UnexpectedEof);
+    }
+    Ok(match (type_code, size) {
+        (b'U', 4) => u32::from_le_bytes(bytes[0..4].try_into().unwrap()),
+        (b'F', 4) => f32::from_le_bytes(bytes[0..4].try_into().unwrap()).to_bits(),
+        (b'U', 8) => u64::from_le_bytes(bytes[0..8].try_into().unwrap()) as u32,
+        _ => {
+            return Err(ArtifactIoError::Malformed(format!(
+                "unsupported PCD rgb field type {}/size {size}",
+                type_code as char
+            )));
+        }
+    })
+}
+
+/// PCL packs rgb as uint32 `0xRRGGBB` (alpha byte unused).
+fn pcd_packed_rgb_to_color(packed: u32) -> [f32; 3] {
+    [
+        ((packed >> 16) & 0xFF) as f32 / 255.0,
+        ((packed >> 8) & 0xFF) as f32 / 255.0,
+        (packed & 0xFF) as f32 / 255.0,
+    ]
+}
+
+/// Parse an ascii rgb value (decimal packed uint or float bit pattern).
+fn pcd_parse_rgb(raw: &str) -> Result<u32, ArtifactIoError> {
+    if let Ok(packed) = raw.parse::<u32>() {
+        return Ok(packed);
+    }
+    if let Ok(value) = raw.parse::<f32>() {
+        return Ok(value.to_bits());
+    }
+    Err(ArtifactIoError::Malformed(format!(
+        "bad PCD rgb value '{raw}'"
+    )))
 }
 
 /// One PLY header property.
@@ -725,6 +1082,58 @@ pub fn export_point_cloud_ply(cloud: &DensePointCloud) -> Vec<u8> {
         out.push_str(&format!("{} {} {}", p[0], p[1], p[2]));
         if let Some(c) = cloud.colors.get(i) {
             out.push_str(&format!(" {} {} {}", c[0], c[1], c[2]));
+        }
+        if let Some(n) = cloud.normals.get(i) {
+            out.push_str(&format!(" {} {} {}", n[0], n[1], n[2]));
+        }
+        out.push('\n');
+    }
+    out.into_bytes()
+}
+
+/// Export a point cloud as ASCII PCD (PCL header vocabulary, float64 positions).
+///
+/// Colors are packed as uint32 `0xRRGGBB`; normals use `normal_x/y/z` fields.
+pub fn export_point_cloud_pcd(cloud: &DensePointCloud) -> Vec<u8> {
+    let count = cloud.positions.len();
+    let mut fields = vec!["x", "y", "z"];
+    let mut sizes: Vec<usize> = vec![8, 8, 8];
+    let mut types = vec!["F", "F", "F"];
+    if !cloud.colors.is_empty() {
+        fields.push("rgb");
+        sizes.push(4);
+        types.push("U");
+    }
+    if !cloud.normals.is_empty() {
+        fields.extend(["normal_x", "normal_y", "normal_z"]);
+        sizes.extend([4, 4, 4]);
+        types.extend(["F", "F", "F"]);
+    }
+    let mut out = String::new();
+    out.push_str("# .PCD v0.7 - Point Cloud Data file format\n");
+    out.push_str("VERSION 0.7\n");
+    out.push_str(&format!("FIELDS {}\n", fields.join(" ")));
+    out.push_str(&format!(
+        "SIZE {}\n",
+        sizes
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    ));
+    out.push_str(&format!("TYPE {}\n", types.join(" ")));
+    out.push_str(&format!("COUNT {}\n", vec!["1"; fields.len()].join(" ")));
+    out.push_str(&format!("WIDTH {count}\nHEIGHT 1\n"));
+    out.push_str("VIEWPOINT 0 0 0 1 0 0 0\n");
+    out.push_str(&format!("POINTS {count}\nDATA ascii\n"));
+    for i in 0..count {
+        let p = cloud.positions[i];
+        out.push_str(&format!("{} {} {}", p[0], p[1], p[2]));
+        if let Some(c) = cloud.colors.get(i) {
+            let packed = ((c[0] * 255.0).round() as u32) << 16
+                | ((c[1] * 255.0).round() as u32) << 8
+                | (c[2] * 255.0).round() as u32;
+            out.push_str(&format!(" {packed}"));
         }
         if let Some(n) = cloud.normals.get(i) {
             out.push_str(&format!(" {} {} {}", n[0], n[1], n[2]));
@@ -1651,6 +2060,130 @@ mod tests {
         assert!(matches!(
             parse_mesh(&glb[..20], MeshFormat::Glb),
             Err(ArtifactIoError::Malformed(_)) | Err(ArtifactIoError::UnexpectedEof)
+        ));
+    }
+
+    const PCD_ASCII: &str = "# .PCD v0.7 - Point Cloud Data file format\n\
+VERSION 0.7\n\
+FIELDS x y z rgb\n\
+SIZE 4 4 4 4\n\
+TYPE F F F U\n\
+COUNT 1 1 1 1\n\
+WIDTH 3\n\
+HEIGHT 1\n\
+VIEWPOINT 0 0 0 1 0 0 0\n\
+POINTS 3\n\
+DATA ascii\n\
+1.0 2.0 3.0 16711680\n\
+4.0 5.0 6.0 65280\n\
+7.0 8.0 9.0 255\n";
+
+    #[test]
+    fn pcd_ascii_round_trip() {
+        let imported = parse_point_cloud(PCD_ASCII.as_bytes(), PointCloudFormat::Pcd).unwrap();
+        assert_eq!(
+            imported.positions,
+            vec![[1.0, 2.0, 3.0], [4.0, 5.0, 6.0], [7.0, 8.0, 9.0]]
+        );
+        assert_eq!(
+            imported.colors,
+            vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+        );
+        assert!(imported.normals.is_empty());
+    }
+
+    #[test]
+    fn pcd_binary_round_trip() {
+        // FIELDS x y z rgb, all SIZE 4: three float32 + one uint32 per point.
+        let mut data = Vec::new();
+        data.extend_from_slice(
+            b"# .PCD v0.7\nVERSION 0.7\nFIELDS x y z rgb\nSIZE 4 4 4 4\n\
+TYPE F F F U\nCOUNT 1 1 1 1\nWIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA binary\n",
+        );
+        for (x, y, z, rgb) in [
+            (1.5f32, -2.5f32, 3.0f32, 0xFF0000u32),
+            (0.0f32, 0.0f32, 7.25f32, 0x00FF00u32),
+        ] {
+            data.extend_from_slice(&x.to_le_bytes());
+            data.extend_from_slice(&y.to_le_bytes());
+            data.extend_from_slice(&z.to_le_bytes());
+            data.extend_from_slice(&rgb.to_le_bytes());
+        }
+        let imported = parse_point_cloud(&data, PointCloudFormat::Pcd).unwrap();
+        assert_eq!(imported.positions, vec![[1.5, -2.5, 3.0], [0.0, 0.0, 7.25]]);
+        assert_eq!(imported.colors, vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+    }
+
+    #[test]
+    fn pcd_export_round_trip() {
+        let cloud = sample_cloud();
+        let data = export_point_cloud_pcd(&cloud);
+        let imported = parse_point_cloud(&data, PointCloudFormat::Pcd).unwrap();
+        assert_eq!(imported.positions, cloud.positions);
+        // Colors round-trip through 8-bit packed rgb.
+        for (imported_color, original) in imported.colors.iter().zip(&cloud.colors) {
+            for axis in 0..3 {
+                assert!((imported_color[axis] - original[axis]).abs() < 1.0 / 255.0);
+            }
+        }
+        // Normals round-trip through float32.
+        for (imported_normal, original) in imported.normals.iter().zip(&cloud.normals) {
+            for axis in 0..3 {
+                assert!((imported_normal[axis] - original[axis]).abs() < 1e-6);
+            }
+        }
+    }
+
+    #[test]
+    fn pcd_parses_normals() {
+        let data = b"VERSION 0.7\nFIELDS x y z normal_x normal_y normal_z\n\
+SIZE 4 4 4 4 4 4\nTYPE F F F F F F\nCOUNT 1 1 1 1 1 1\n\
+WIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n1.0 2.0 3.0 0.0 0.0 1.0\n";
+        let imported = parse_point_cloud(data, PointCloudFormat::Pcd).unwrap();
+        assert_eq!(imported.normals, vec![[0.0, 0.0, 1.0]]);
+    }
+
+    #[test]
+    fn pcd_organized_cloud_is_flat() {
+        let data = b"VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\n\
+COUNT 1 1 1\nWIDTH 2\nHEIGHT 2\nPOINTS 4\nDATA ascii\n\
+0.0 0.0 0.0\n1.0 0.0 0.0\n0.0 1.0 0.0\n1.0 1.0 0.0\n";
+        let imported = parse_point_cloud(data, PointCloudFormat::Pcd).unwrap();
+        assert_eq!(imported.positions.len(), 4);
+        assert_eq!(imported.positions[3], [1.0, 1.0, 0.0]);
+    }
+
+    #[test]
+    fn pcd_rejects_binary_compressed() {
+        let data = b"VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\n\
+COUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA binary_compressed\n";
+        assert!(matches!(
+            parse_point_cloud(data, PointCloudFormat::Pcd),
+            Err(ArtifactIoError::UnsupportedFormat(_))
+        ));
+    }
+
+    #[test]
+    fn pcd_rejects_truncated_binary() {
+        let mut data = Vec::new();
+        data.extend_from_slice(
+            b"VERSION 0.7\nFIELDS x y z\nSIZE 4 4 4\nTYPE F F F\nCOUNT 1 1 1\n\
+WIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA binary\n",
+        );
+        data.extend_from_slice(&[0u8; 8]); // Only one full record.
+        assert!(matches!(
+            parse_point_cloud(&data, PointCloudFormat::Pcd),
+            Err(ArtifactIoError::UnexpectedEof)
+        ));
+    }
+
+    #[test]
+    fn pcd_rejects_missing_xyz() {
+        let data = b"VERSION 0.7\nFIELDS a b c\nSIZE 4 4 4\nTYPE F F F\n\
+COUNT 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n1.0 2.0 3.0\n";
+        assert!(matches!(
+            parse_point_cloud(data, PointCloudFormat::Pcd),
+            Err(ArtifactIoError::Malformed(_))
         ));
     }
 }

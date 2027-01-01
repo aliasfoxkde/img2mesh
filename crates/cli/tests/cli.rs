@@ -348,6 +348,86 @@ fn export_artifact_writes_glb_mesh() {
 }
 
 #[test]
+fn export_artifact_writes_pcd_cloud() {
+    let dir = temp_dir("export-pcd");
+    let cloud = dir.join("cloud.json");
+    fs::write(
+        &cloud,
+        r#"{"coordinate_frame":"f","positions":[[0.0,0.0,0.0],[1.0,2.0,3.0]],"colors":[[1.0,0.0,0.0],[0.0,1.0,0.0]],"normals":[],"confidence":[1.0,1.0]}"#,
+    )
+    .unwrap();
+    let output = run_in(
+        &dir,
+        &[
+            "export-artifact",
+            "--input",
+            "cloud.json",
+            "--kind",
+            "point-cloud",
+            "--format",
+            "pcd",
+            "--output",
+            "cloud.pcd",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "pcd export failed: {}",
+        stderr_of(&output)
+    );
+    let pcd = fs::read_to_string(dir.join("cloud.pcd")).unwrap();
+    assert!(pcd.starts_with("# .PCD v0.7"), "{pcd}");
+    assert!(pcd.contains("FIELDS x y z rgb"), "{pcd}");
+    assert!(pcd.contains("POINTS 2"), "{pcd}");
+    assert!(pcd.contains("16711680"), "{pcd}"); // packed 0xFF0000
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn georeference_transforms_pcd_input() {
+    let dir = temp_dir("georeference-pcd");
+    // ASCII PCD with rgb: one point at (1, 2, 3).
+    let pcd = dir.join("cloud.pcd");
+    fs::write(
+        &pcd,
+        "# .PCD v0.7\nVERSION 0.7\nFIELDS x y z rgb\nSIZE 4 4 4 4\n\
+TYPE F F F U\nCOUNT 1 1 1 1\nWIDTH 1\nHEIGHT 1\nPOINTS 1\nDATA ascii\n\
+1.0 2.0 3.0 16711680\n",
+    )
+    .unwrap();
+    let transform = dir.join("transform.json");
+    fs::write(
+        &transform,
+        r#"{
+            "source_crs": {"epsg_code": null, "name": "Source frame", "crs_type": "local", "wkt": null, "proj_string": null},
+            "target_crs": {"epsg_code": null, "name": "Target frame", "crs_type": "local", "wkt": null, "proj_string": null},
+            "transform_type": "affine",
+            "parameters": [[2.0, 0.0, 0.0, 10.0], [0.0, 2.0, 0.0, 20.0], [0.0, 0.0, 2.0, 30.0]],
+            "residual_error_m": null
+        }"#,
+    )
+    .unwrap();
+    let output = run_in(
+        &dir,
+        &[
+            "georeference",
+            "--input",
+            "cloud.pcd",
+            "--transform",
+            "transform.json",
+            "--output",
+            "georeferenced.pcd",
+        ],
+    );
+    assert!(output.status.success(), "{}", stderr_of(&output));
+    assert!(stdout_of(&output).contains("Georeferenced 1 points"));
+    let georeferenced = fs::read_to_string(dir.join("georeferenced.pcd")).unwrap();
+    // (1,2,3) scaled by 2 and translated +10/+20/+30 → (12,24,36).
+    assert!(georeferenced.contains("12 24 36"), "{georeferenced}");
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn bench_runs_over_checked_in_fixtures() {
     let dir = temp_dir("bench");
     let report = dir.join("bench.json");

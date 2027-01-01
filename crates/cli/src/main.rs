@@ -6,7 +6,8 @@ use img2mesh_core::{
     BinaryMask, ProjectManifest, RuntimeCapabilities,
     artifact_io::{
         PointCloudFormat, detect_mesh_format, export_glb_parts, export_obj_parts,
-        export_point_cloud_ply, export_stl_parts, parse_mesh, parse_point_cloud,
+        export_point_cloud_pcd, export_point_cloud_ply, export_stl_parts, parse_mesh,
+        parse_point_cloud,
     },
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
@@ -178,7 +179,7 @@ enum Command {
         /// Artifact kind: point-cloud or mesh.
         #[arg(long)]
         kind: String,
-        /// Output format: ply, xyz (point-cloud); obj, stl, glb (mesh).
+        /// Output format: ply, xyz, pcd (point-cloud); obj, stl, glb (mesh).
         #[arg(long)]
         format: String,
         /// Output path.
@@ -906,7 +907,10 @@ fn main() -> Result<()> {
                         }
                         text.into_bytes()
                     }
-                    _ => bail!("unsupported point-cloud format '{format}' (expected ply or xyz)"),
+                    "pcd" => export_point_cloud_pcd(&cloud),
+                    _ => bail!(
+                        "unsupported point-cloud format '{format}' (expected ply, xyz or pcd)"
+                    ),
                 };
                 fs::write(&output, data)
                     .with_context(|| format!("could not write {}", output.display()))?;
@@ -1372,6 +1376,10 @@ fn load_point_cloud_file(path: &Path) -> Result<DensePointCloud> {
         let cloud: DensePointCloud = serde_json::from_str(&text)
             .with_context(|| format!("invalid point cloud JSON in {}", path.display()))?;
         Ok(cloud)
+    } else if data.starts_with(b"# .PCD") || data.starts_with(b"VERSION") {
+        let imported = parse_point_cloud(&data, PointCloudFormat::Pcd)
+            .map_err(|error| anyhow::anyhow!("PCD parse failed: {error}"))?;
+        Ok(imported.to_dense(&frame))
     } else {
         let imported = parse_point_cloud(&data, PointCloudFormat::Xyz)
             .map_err(|error| anyhow::anyhow!("XYZ parse failed: {error}"))?;
@@ -1428,8 +1436,10 @@ fn write_point_cloud_file(cloud: &DensePointCloud, path: &Path) -> Result<()> {
             }
             fs::write(path, text).with_context(|| format!("could not write {}", path.display()))
         }
+        "pcd" => fs::write(path, export_point_cloud_pcd(cloud))
+            .with_context(|| format!("could not write {}", path.display())),
         "json" => write_json(path, cloud),
-        other => bail!("unsupported output extension '.{other}' (expected ply, xyz or json)"),
+        other => bail!("unsupported output extension '.{other}' (expected ply, xyz, pcd or json)"),
     }
 }
 
