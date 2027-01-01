@@ -5,6 +5,7 @@
 
 pub mod artifact_io;
 pub mod capture_qa;
+pub mod decimation;
 pub mod dense_reconstruction;
 pub mod gaussian_splat;
 pub mod geospatial;
