@@ -88,7 +88,7 @@ fn request_to_promise(request: &IdbRequest) -> Promise {
             let rej: Function = reject_js.dyn_into().unwrap();
             match req.error() {
                 Ok(Some(e)) => {
-                    let _ = rej.call1(&JsValue::NULL, &e.as_ref());
+                    let _ = rej.call1(&JsValue::NULL, e.as_ref());
                 }
                 Ok(None) => {
                     let _ = rej.call0(&JsValue::NULL);
@@ -223,15 +223,15 @@ pub async fn save_project(
         .map_err(|_| PersistenceError::Other("File key listing is not an array".into()))?;
     for index in 0..keys_array.length() {
         let key = keys_array.get(index);
-        if let Some(key_str) = key.as_string() {
-            if key_str.starts_with(&prefix) {
-                let del_request = files_store
-                    .delete(&JsValue::from_str(&key_str))
-                    .map_err(PersistenceError::IndexedDb)?;
-                JsFuture::from(request_to_promise(&del_request))
-                    .await
-                    .map_err(PersistenceError::IndexedDb)?;
-            }
+        if let Some(key_str) = key.as_string()
+            && key_str.starts_with(&prefix)
+        {
+            let del_request = files_store
+                .delete(&JsValue::from_str(&key_str))
+                .map_err(PersistenceError::IndexedDb)?;
+            JsFuture::from(request_to_promise(&del_request))
+                .await
+                .map_err(PersistenceError::IndexedDb)?;
         }
     }
 
@@ -375,15 +375,15 @@ pub async fn delete_project(project_id: &str) -> Result<(), PersistenceError> {
         .map_err(|_| PersistenceError::Other("File key listing is not an array".into()))?;
     for index in 0..keys_array.length() {
         let key = keys_array.get(index);
-        if let Some(key_str) = key.as_string() {
-            if key_str.starts_with(&prefix) {
-                let del_request = files_store
-                    .delete(&JsValue::from_str(&key_str))
-                    .map_err(PersistenceError::IndexedDb)?;
-                JsFuture::from(request_to_promise(&del_request))
-                    .await
-                    .map_err(PersistenceError::IndexedDb)?;
-            }
+        if let Some(key_str) = key.as_string()
+            && key_str.starts_with(&prefix)
+        {
+            let del_request = files_store
+                .delete(&JsValue::from_str(&key_str))
+                .map_err(PersistenceError::IndexedDb)?;
+            JsFuture::from(request_to_promise(&del_request))
+                .await
+                .map_err(PersistenceError::IndexedDb)?;
         }
     }
 

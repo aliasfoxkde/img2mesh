@@ -89,26 +89,36 @@ impl OrbitState {
         let y = self.target[1] + self.radius * cos_phi;
         let z = self.target[2] + self.radius * sin_phi * cos_theta;
 
-        let pos = Array::new();
-        pos.push(&JsValue::from_f64(x));
-        pos.push(&JsValue::from_f64(y));
-        pos.push(&JsValue::from_f64(z));
-        let _ = Reflect::set(camera, &JsValue::from_str("position"), &pos);
+        // Object3D.position is a non-writable own property holding a
+        // Vector3; assigning an array is silently ignored. Use .set().
+        if let Ok(pos) = Reflect::get(camera, &JsValue::from_str("position"))
+            && let Ok(set_fn) = Reflect::get(&pos, &JsValue::from_str("set"))
+            && let Ok(set_fn) = set_fn.dyn_into::<Function>()
+        {
+            let args = Array::new();
+            args.push(&JsValue::from_f64(x));
+            args.push(&JsValue::from_f64(y));
+            args.push(&JsValue::from_f64(z));
+            let _ = set_fn.apply(&pos, &args);
+        }
 
-        let target = Array::new();
-        target.push(&JsValue::from_f64(self.target[0]));
-        target.push(&JsValue::from_f64(self.target[1]));
-        target.push(&JsValue::from_f64(self.target[2]));
+        // lookAt with three numeric arguments (a plain array is not a
+        // Vector3 and would be ignored).
         if let Some(func) = Reflect::get(camera, &JsValue::from_str("lookAt"))
             .ok()
             .and_then(|f| f.dyn_into::<Function>().ok())
         {
             let args = Array::new();
-            args.push(&target);
+            args.push(&JsValue::from_f64(self.target[0]));
+            args.push(&JsValue::from_f64(self.target[1]));
+            args.push(&JsValue::from_f64(self.target[2]));
             let _ = func.apply(camera, &args);
         }
     }
 }
+
+/// Shared handle for the Three.js animation-loop closure.
+type RenderClosure = Rc<RefCell<Option<Closure<dyn FnMut()>>>>;
 
 /// Three.js viewer instance.
 pub struct ThreeJsViewer {
@@ -120,7 +130,7 @@ pub struct ThreeJsViewer {
     canvas: web_sys::HtmlCanvasElement,
     orbit: Rc<RefCell<OrbitState>>,
     animation_id: Option<i32>,
-    render_closure: Option<Rc<RefCell<Option<Closure<dyn FnMut()>>>>>,
+    render_closure: Option<RenderClosure>,
     pointer_down: Option<Closure<dyn FnMut(web_sys::PointerEvent)>>,
     pointer_move: Option<Closure<dyn FnMut(web_sys::PointerEvent)>>,
     pointer_up: Option<Closure<dyn FnMut(web_sys::PointerEvent)>>,
@@ -150,8 +160,6 @@ impl ThreeJsViewer {
                 JsValue::from_f64(1000.0),
             ],
         )?;
-        let renderer = Self::call_constructor(&three, "WebGLRenderer")?;
-
         let document = window.document().ok_or("No document")?;
         let canvas_element = document
             .get_element_by_id(canvas_id)
@@ -160,21 +168,24 @@ impl ThreeJsViewer {
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .map_err(|_| "Element is not a canvas".to_string())?;
 
-        // Attach the renderer's DOM element to the canvas container.
-        let dom_element = Self::call_method(&renderer, "getDomElement", &[])?;
-        let _ = Reflect::set(
-            &canvas,
-            &JsValue::from_str("innerHTML"),
-            &JsValue::from_str(""),
-        );
-        if let Some(func) = Reflect::get(&canvas, &JsValue::from_str("appendChild"))
-            .ok()
-            .and_then(|f| f.dyn_into::<Function>().ok())
-        {
-            let args = Array::new();
-            args.push(&dom_element);
-            let _ = func.apply(&canvas, &args);
-        }
+        // Render into the page's existing canvas instead of creating a new
+        // one: a <canvas> element cannot host child elements, so appending
+        // the renderer's domElement inside it would never be laid out.
+        let renderer_options = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &renderer_options,
+            &JsValue::from_str("canvas"),
+            &canvas.clone().into(),
+        )
+        .map_err(|e| format!("Failed to set renderer canvas: {e:?}"))?;
+        js_sys::Reflect::set(
+            &renderer_options,
+            &JsValue::from_str("antialias"),
+            &JsValue::from_bool(true),
+        )
+        .map_err(|e| format!("Failed to set renderer antialias: {e:?}"))?;
+        let renderer =
+            Self::call_constructor_with_args(&three, "WebGLRenderer", &[renderer_options.into()])?;
 
         // Size the renderer to the canvas.
         let width = canvas.client_width().max(1) as f64;
@@ -203,11 +214,17 @@ impl ThreeJsViewer {
             "DirectionalLight",
             &[JsValue::from_f64(0xffffff as f64), JsValue::from_f64(0.7)],
         )?;
-        let dir_pos = Array::new();
-        dir_pos.push(&JsValue::from_f64(1.0));
-        dir_pos.push(&JsValue::from_f64(-1.0));
-        dir_pos.push(&JsValue::from_f64(-1.0));
-        let _ = Reflect::set(&directional, &JsValue::from_str("position"), &dir_pos);
+        // position is a non-writable Vector3 property; use .set().
+        if let Ok(pos) = Reflect::get(&directional, &JsValue::from_str("position"))
+            && let Ok(set_fn) = Reflect::get(&pos, &JsValue::from_str("set"))
+            && let Ok(set_fn) = set_fn.dyn_into::<Function>()
+        {
+            let args = Array::new();
+            args.push(&JsValue::from_f64(1.0));
+            args.push(&JsValue::from_f64(-1.0));
+            args.push(&JsValue::from_f64(-1.0));
+            let _ = set_fn.apply(&pos, &args);
+        }
         let _ = Self::call_method(&scene, "add", &[directional.clone().into()]);
 
         // Set up grid and axes.
@@ -256,12 +273,13 @@ impl ThreeJsViewer {
     /// Load Three.js as an ES module from CDN.
     async fn load_three_js(window: &web_sys::Window) -> Result<Object, String> {
         // Check if THREE is already loaded.
-        if let Ok(three) = Reflect::get(window, &JsValue::from_str("THREE")) {
-            if !three.is_undefined() && !three.is_null() {
-                return three
-                    .dyn_into::<Object>()
-                    .map_err(|_| "THREE is not an object".to_string());
-            }
+        if let Ok(three) = Reflect::get(window, &JsValue::from_str("THREE"))
+            && !three.is_undefined()
+            && !three.is_null()
+        {
+            return three
+                .dyn_into::<Object>()
+                .map_err(|_| "THREE is not an object".to_string());
         }
 
         // Dynamic import of the ES module. `js_sys::eval` runs in global scope
@@ -273,9 +291,24 @@ impl ThreeJsViewer {
         let module = JsFuture::from(promise)
             .await
             .map_err(|e| format!("Three.js import failed: {e:?}"))?;
-        let module = module
-            .dyn_into::<Object>()
-            .map_err(|_| "Three.js module is not an object".to_string())?;
+        // ES module namespace objects have a null prototype, so
+        // `dyn_into::<Object>` (an `instanceof Object` check) rejects them.
+        // Copy the exports into a plain object via Reflect instead.
+        let module = if module.is_object() {
+            let plain = js_sys::Object::new();
+            let keys = js_sys::Reflect::own_keys(&module)
+                .map_err(|e| format!("Failed to read Three.js exports: {e:?}"))?;
+            for i in 0..keys.length() {
+                let key = keys.get(i);
+                let value = js_sys::Reflect::get(&module, &key)
+                    .map_err(|e| format!("Failed to read Three.js export: {e:?}"))?;
+                js_sys::Reflect::set(plain.as_ref(), &key, &value)
+                    .map_err(|e| format!("Failed to copy Three.js export: {e:?}"))?;
+            }
+            plain
+        } else {
+            return Err("Three.js module is not an object".to_string());
+        };
 
         // Expose on window for later access.
         let _ = Reflect::set(window, &JsValue::from_str("THREE"), &module);
@@ -525,13 +558,25 @@ impl ThreeJsViewer {
         let geometry =
             self.build_geometry(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles)?;
 
+        // MeshStandardMaterial takes a single options object, not
+        // positional (color, roughness) arguments.
+        let material_options = js_sys::Object::new();
+        js_sys::Reflect::set(
+            &material_options,
+            &JsValue::from_str("color"),
+            &JsValue::from_str("#6fa9ff"),
+        )
+        .map_err(|e| format!("Failed to set material color: {e:?}"))?;
+        js_sys::Reflect::set(
+            &material_options,
+            &JsValue::from_str("roughness"),
+            &JsValue::from_f64(0.3),
+        )
+        .map_err(|e| format!("Failed to set material roughness: {e:?}"))?;
         let material = Self::call_constructor_with_args(
             &self.three,
             "MeshStandardMaterial",
-            &[
-                JsValue::from_str("#6fa9ff"),
-                JsValue::from_f64(0.3), // roughness
-            ],
+            &[material_options.into()],
         )?;
         let _ = Reflect::set(
             &material,
@@ -660,9 +705,9 @@ impl ThreeJsViewer {
         let mut colors = Vec::with_capacity(count * 3);
         let mut opacities = Vec::with_capacity(count);
         for s in &cloud.splats {
-            positions.push(s.position[0] as f32);
-            positions.push(s.position[1] as f32);
-            positions.push(s.position[2] as f32);
+            positions.push(s.position[0]);
+            positions.push(s.position[1]);
+            positions.push(s.position[2]);
             scales.extend_from_slice(&s.scale);
             colors.extend_from_slice(&s.color);
             opacities.push(s.opacity);
@@ -818,38 +863,36 @@ impl ThreeJsViewer {
         }
 
         // Point cloud settings.
-        if let Some(asset) = &self.current_asset {
-            if let Ok(material) = Reflect::get(asset, &JsValue::from_str("material"))
+        if let Some(asset) = &self.current_asset
+            && let Ok(material) = Reflect::get(asset, &JsValue::from_str("material"))
                 .and_then(|m| m.dyn_into::<Object>())
-            {
-                let _ = Reflect::set(
-                    &material,
-                    &JsValue::from_str("size"),
-                    &JsValue::from_f64(settings.point_cloud.point_size as f64 * 0.025),
-                );
-            }
+        {
+            let _ = Reflect::set(
+                &material,
+                &JsValue::from_str("size"),
+                &JsValue::from_f64(settings.point_cloud.point_size as f64 * 0.025),
+            );
         }
 
         // Mesh render mode.
-        if let Some(asset) = &self.current_asset {
-            if let Ok(material) = Reflect::get(asset, &JsValue::from_str("material"))
+        if let Some(asset) = &self.current_asset
+            && let Ok(material) = Reflect::get(asset, &JsValue::from_str("material"))
                 .and_then(|m| m.dyn_into::<Object>())
-            {
-                match settings.mesh.render_mode.as_str() {
-                    "wireframe" => {
-                        let _ = Reflect::set(
-                            &material,
-                            &JsValue::from_str("wireframe"),
-                            &JsValue::from_bool(true),
-                        );
-                    }
-                    _ => {
-                        let _ = Reflect::set(
-                            &material,
-                            &JsValue::from_str("wireframe"),
-                            &JsValue::from_bool(false),
-                        );
-                    }
+        {
+            match settings.mesh.render_mode.as_str() {
+                "wireframe" => {
+                    let _ = Reflect::set(
+                        &material,
+                        &JsValue::from_str("wireframe"),
+                        &JsValue::from_bool(true),
+                    );
+                }
+                _ => {
+                    let _ = Reflect::set(
+                        &material,
+                        &JsValue::from_str("wireframe"),
+                        &JsValue::from_bool(false),
+                    );
                 }
             }
         }
@@ -939,7 +982,7 @@ impl ThreeJsViewer {
         let camera = self.camera.clone();
         let renderer = self.renderer.clone();
 
-        let closure_rc: Rc<RefCell<Option<Closure<dyn FnMut()>>>> = Rc::new(RefCell::new(None));
+        let closure_rc: RenderClosure = Rc::new(RefCell::new(None));
         {
             let closure_clone = Rc::clone(&closure_rc);
             let window_for_closure = self.window.clone();

@@ -316,7 +316,7 @@ fn Landing(set_page: WriteSignal<Page>) -> impl IntoView {
             <div><div class="eyebrow">"START WITH YOUR CAPTURE"</div><h2>"Your images. Your models. Your machine."</h2><p>"Create a local project and explore the application foundation."</p></div>
             <button class="button button-primary button-large" on:click=move |_| set_page.set(Page::Studio)>"Launch Studio ↗"</button>
         </section>
-        <p class="implementation-note">{format!("The runtime contract declares {output_count} distinct output families. This is a UI foundation; reconstruction algorithms and live 3D rendering are not yet connected.")}</p>
+        <p class="implementation-note">{format!("The runtime contract declares {output_count} distinct output families. Capture intake, project persistence, the reconstruction pipeline and the 3D viewer all run locally in this browser build.")}</p>
     }
 }
 
@@ -358,7 +358,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     // Use thread_local to avoid Send/Sync issues with Leptos closures
     thread_local! {
         static VIEWER_HANDLE: std::cell::RefCell<Option<viewer_adapter::ThreeJsViewer>> =
-            std::cell::RefCell::new(None);
+            const { std::cell::RefCell::new(None) };
     }
     let (reconstruction_status, set_reconstruction_status) =
         signal("Ready to run reconstruction".to_string());
@@ -377,7 +377,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     // Models imported before the viewer initializes are queued here.
     thread_local! {
         static PENDING_MODELS: std::cell::RefCell<Vec<(String, Vec<u8>)>> =
-            std::cell::RefCell::new(Vec::new());
+            const { std::cell::RefCell::new(Vec::new()) };
         static CANCEL_FLAG: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -573,10 +573,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             return;
         };
         set_relief_yaw.set(angle);
-        if let Some(mesh) = relief_mesh.get() {
-            if let Err(error) = render_relief_preview(&mesh, angle) {
-                set_relief_status.set(Some(format!("Preview update failed: {error}")));
-            }
+        if let Some(mesh) = relief_mesh.get()
+            && let Err(error) = render_relief_preview(&mesh, angle)
+        {
+            set_relief_status.set(Some(format!("Preview update failed: {error}")));
         }
     };
     let on_save_project = move |_| {
@@ -630,9 +630,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 Ok(()) => {
                     set_current_project_id.set(Some(project_id.clone()));
                     set_project_status.set(format!("Saved: {name}"));
-                    match persistence::list_projects().await {
-                        Ok(projects) => set_saved_projects.set(projects),
-                        Err(_) => {}
+                    if let Ok(projects) = persistence::list_projects().await {
+                        set_saved_projects.set(projects)
                     }
                 }
                 Err(e) => set_project_status.set(format!("Save failed: {e}")),
@@ -683,9 +682,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         set_current_project_id.set(None);
                     }
                     set_project_status.set(format!("Deleted project {project_id}"));
-                    match persistence::list_projects().await {
-                        Ok(projects) => set_saved_projects.set(projects),
-                        Err(_) => {}
+                    if let Ok(projects) = persistence::list_projects().await {
+                        set_saved_projects.set(projects)
                     }
                 }
                 Err(e) => set_project_status.set(format!("Delete failed: {e}")),
@@ -719,9 +717,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                 }
             }
-            match asset_storage::inspect_storage().await {
-                Ok(quota) => set_storage_quota.set(Some(quota)),
-                Err(_) => {}
+            if let Ok(quota) = asset_storage::inspect_storage().await {
+                set_storage_quota.set(Some(quota))
             }
             set_asset_status.set(format!("Stored {saved} asset(s) for project {project_id}"));
         });
@@ -768,9 +765,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             match asset_storage::delete_asset(&project_id, &hash).await {
                 Ok(true) => {
                     set_asset_status.set(format!("Deleted asset {hash}"));
-                    match asset_storage::list_assets(&project_id).await {
-                        Ok(hashes) => set_asset_list.set(hashes),
-                        Err(_) => {}
+                    if let Ok(hashes) = asset_storage::list_assets(&project_id).await {
+                        set_asset_list.set(hashes)
                     }
                 }
                 Ok(false) => set_asset_status.set(format!("Asset {hash} not found")),
@@ -1098,6 +1094,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
 
     // Run capture QA only
     let on_run_capture_qa = move |_| {
+        if reconstruction_running.get() {
+            return;
+        }
+        set_reconstruction_running.set(true);
         wasm_bindgen_futures::spawn_local(async move {
             set_reconstruction_status.set("Running capture QA…".to_string());
 
@@ -1105,6 +1105,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             if decoded.is_empty() {
                 set_reconstruction_status
                     .set("No images decoded. Please select images first.".to_string());
+                set_reconstruction_running.set(false);
                 return;
             }
 
@@ -1116,6 +1117,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                     Err(e) => {
                         set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
@@ -1135,11 +1137,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     set_reconstruction_status.set(format!("Capture QA failed: {}", e));
                 }
             }
+            set_reconstruction_running.set(false);
         });
     };
 
     // Run SfM only
     let on_run_sfm = move |_| {
+        if reconstruction_running.get() {
+            return;
+        }
+        set_reconstruction_running.set(true);
         wasm_bindgen_futures::spawn_local(async move {
             set_reconstruction_status.set("Running SfM…".to_string());
 
@@ -1147,6 +1154,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             if decoded.is_empty() {
                 set_reconstruction_status
                     .set("No images decoded. Please select images first.".to_string());
+                set_reconstruction_running.set(false);
                 return;
             }
 
@@ -1158,6 +1166,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                     Err(e) => {
                         set_reconstruction_status.set(format!("Failed to load image: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
@@ -1172,6 +1181,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     Ok(feature_result) => features.push(feature_result),
                     Err(e) => {
                         set_reconstruction_status.set(format!("Feature extraction failed: {}", e));
+                        set_reconstruction_running.set(false);
                         return;
                     }
                 }
@@ -1186,6 +1196,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         Err(e) => {
                             set_reconstruction_status
                                 .set(format!("Feature matching failed: {}", e));
+                            set_reconstruction_running.set(false);
                             return;
                         }
                     }
@@ -1207,6 +1218,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     set_reconstruction_status.set(format!("SfM failed: {}", e));
                 }
             }
+            set_reconstruction_running.set(false);
         });
     };
 
@@ -1304,15 +1316,14 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 // Parse background color (hex format: #rrggbb)
                 if let Some(input) = bg_color_input {
                     let hex = input.value();
-                    if hex.len() == 7 && hex.starts_with('#') {
-                        if let Ok(r) = u8::from_str_radix(&hex[1..3], 16) {
-                            if let Ok(g) = u8::from_str_radix(&hex[3..5], 16) {
-                                if let Ok(b) = u8::from_str_radix(&hex[5..7], 16) {
-                                    settings.background_color =
-                                        [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
-                                }
-                            }
-                        }
+                    if hex.len() == 7
+                        && hex.starts_with('#')
+                        && let Ok(r) = u8::from_str_radix(&hex[1..3], 16)
+                        && let Ok(g) = u8::from_str_radix(&hex[3..5], 16)
+                        && let Ok(b) = u8::from_str_radix(&hex[5..7], 16)
+                    {
+                        settings.background_color =
+                            [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
                     }
                 }
 
@@ -1384,7 +1395,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())><span class="workflow-index">"01"</span><span><b>"Capture images"</b><small>"Add photos and video frames"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())><span class="workflow-index">"03"</span><span><b>"Deterministic relief"</b><small>"Binary mask to OBJ mesh"</small></span></button>
-                    <button class="workflow-item" disabled><span class="workflow-index">"04"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat tools"</small></span></button>
+                    <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "viewer" on:click=move |_| set_workspace_tab.set("viewer".into())><span class="workflow-index">"04"</span><span><b>"Inspect geometry"</b><small>"Mesh, cloud and splat viewer"</small></span></button>
                     <div class="sidebar-divider"></div>
                     <div class="panel-heading"><span>"PROJECT ACTIONS"</span></div>
                     <button class="button button-secondary" on:click=on_save_project>"Save project"</button>
@@ -1464,7 +1475,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <p>"Select overlapping photos of the same subject or scene. Files are read from your browser selection; this prototype does not upload them."</p>
                                     <label class="button button-primary" for="capture-input">"Choose images"</label>
                                     <input id="capture-input" class="visually-hidden" type="file" accept="image/*" multiple on:change=on_captures_changed />
-                                    <div class="drop-hint">"JPG · PNG · WEBP · TIFF (decoder support is planned)"</div>
+                                    <div class="drop-hint">"JPG · PNG · WEBP"</div>
                                     <div class="project-status" aria-live="polite">{move || image_decode_status.get()}</div>
                                 </div>
                                 <div class="asset-list">
@@ -1483,31 +1494,22 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     } else if workspace_tab.get() == "reconstruct" {
                         view! {
                             <div class="reconstruction-area">
-                                <div class="reconstruction-choice"><span class="choice-number">"01"</span><div><h3>"Multi-view photogrammetry"</h3><p>"Recover camera positions and scene geometry from overlapping photos. The first pipeline establishes sparse camera calibration before dense reconstruction."</p></div><span class="choice-status">"PLANNED"</span></div>
-                                <div class="reconstruction-choice"><span class="choice-number">"02"</span><div><h3>"Single-image to 3D"</h3><p>"Generate a complete plausible object, including surfaces not shown in the image. AI-generated geometry is recorded as inferred."</p></div><span class="choice-status">"PLANNED"</span></div>
-                                <div class="reconstruction-choice"><span class="choice-number">"03"</span><div><h3>"Deterministic relief"</h3><p>"Create an extruded silhouette or depth relief from a foreground mask without requiring a generative model."</p></div><span class="choice-status">"IMPLEMENTED / 2.5D"</span></div>
-                                <div class="notice-box"><strong>"Reconstruction engines are not connected yet."</strong><span>"The deterministic relief tool is available in the separate Relief tab. SfM/MVS and generative inference remain planned."</span></div>
-                            </div>
-                        }.into_any()
-                    } else if workspace_tab.get() == "reconstruction" {
-                        view! {
-                            <div class="reconstruction-area">
                                 <div class="reconstruction-intro">
                                     <div class="eyebrow">"MULTI-VIEW PHOTGRAMMETRY"</div>
                                     <h2>"Reconstruction Pipeline"</h2>
                                     <p>"Run the full reconstruction pipeline: capture QA, feature extraction, SfM, dense reconstruction and mesh generation. All processing runs locally in your browser."</p>
                                 </div>
                                 <div class="reconstruction-controls">
-                                    <button class="button button-primary" disabled=move || reconstruction_running.get() on:click=on_run_reconstruction.clone()>
+                                    <button class="button button-primary" disabled=move || reconstruction_running.get() on:click=on_run_reconstruction>
                                         "Run Reconstruction"
                                     </button>
-                                    <button class="button button-secondary" on:click=on_run_capture_qa.clone()>
+                                    <button class="button button-secondary" on:click=on_run_capture_qa>
                                         "Capture QA Only"
                                     </button>
-                                    <button class="button button-secondary" on:click=on_run_sfm.clone()>
+                                    <button class="button button-secondary" on:click=on_run_sfm>
                                         "SfM Only"
                                     </button>
-                                    <button class="button button-secondary" on:click=on_cancel_reconstruction.clone()>
+                                    <button class="button button-secondary" on:click=on_cancel_reconstruction>
                                         "Cancel"
                                     </button>
                                 </div>
@@ -1632,7 +1634,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="privacy-note"><span>"◇"</span><div><b>"Local by default"</b><small>"No files are transmitted by this prototype."</small></div></div>
                 </aside>
             </div>
-            <p class="workspace-disclaimer">"Foundation status: image/model inputs currently list selected file names. Deterministic binary-mask extrusion runs in the shared Rust/WASM core and exports OBJ locally. Project persistence, image decoding, 3D parsing/rendering and photogrammetry remain in progress."</p>
+            <p class="workspace-disclaimer">"Everything runs locally: image decoding with EXIF/XMP preservation, IndexedDB/OPFS project persistence, the reconstruction pipeline (capture QA, SfM, dense reconstruction, mesh generation) and the Three.js viewer for meshes, point clouds and Gaussian splats. Deterministic relief extrusion exports OBJ locally."</p>
         </section>
     }
 }
