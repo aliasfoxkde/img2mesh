@@ -79,6 +79,7 @@ fn help_lists_every_subcommand_with_examples() {
         "georeference",
         "fit-transform",
         "validate-model-package",
+        "evaluate-model",
         "bench",
         "worker",
     ] {
@@ -803,5 +804,101 @@ fn segment_rejects_undecodable_input() {
         stderr.contains("could not decode image"),
         "stderr: {stderr}"
     );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn evaluate_model_fixture_manifest_passes() {
+    let manifest = fixtures_root().join("fixtures/model-package-manifest.json");
+    let output = run(&["evaluate-model", manifest.to_str().unwrap(), "--json"]);
+    assert!(
+        output.status.success(),
+        "evaluate-model failed: {}",
+        stderr_of(&output)
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout_of(&output)).expect("json evaluation report");
+    assert_eq!(report["passed"], serde_json::json!(true));
+    assert_eq!(report["family_id"], serde_json::json!("trellis2"));
+    assert_eq!(
+        report["quantizations"].as_array().map(Vec::len),
+        Some(4),
+        "fixture declares Q4/Q5/Q6/Q8 records"
+    );
+    assert_eq!(
+        report["resolution_policy"]["compliant"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        report["resolution_policy"]["has_512_selector"],
+        serde_json::json!(false)
+    );
+    for verdict in report["quantizations"].as_array().expect("quantizations") {
+        assert_eq!(verdict["passed"], serde_json::json!(true));
+        assert_eq!(verdict["baseline_method"], serde_json::json!("Q8_0"));
+    }
+}
+
+#[test]
+fn evaluate_model_human_summary_reports_pass() {
+    let manifest = fixtures_root().join("fixtures/model-package-manifest.json");
+    let output = run(&["evaluate-model", manifest.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "evaluate-model failed: {}",
+        stderr_of(&output)
+    );
+    let stdout = stdout_of(&output);
+    assert!(
+        stdout.contains("Quantization records: 4"),
+        "stdout: {stdout}"
+    );
+    assert!(
+        stdout.contains("Resolution policy (trellis2 1024-only): PASS"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("Overall: PASS"), "stdout: {stdout}");
+}
+
+#[test]
+fn evaluate_model_rejects_512_selector() {
+    let dir = temp_dir("evaluate-model-512");
+    let fixture: serde_json::Value = serde_json::from_str(
+        &fs::read_to_string(fixtures_root().join("fixtures/model-package-manifest.json"))
+            .expect("fixture manifest"),
+    )
+    .expect("fixture json");
+    let mut manifest = fixture;
+    manifest["preprocessing"]["input_dimensions"] = serde_json::json!([512, 512]);
+    let path = dir.join("manifest-512.json");
+    fs::write(&path, serde_json::to_string_pretty(&manifest).unwrap()).expect("write manifest");
+    let output = run(&["evaluate-model", path.to_str().unwrap(), "--json"]);
+    assert!(
+        !output.status.success(),
+        "512 selector should fail evaluation"
+    );
+    let report: serde_json::Value =
+        serde_json::from_str(&stdout_of(&output)).expect("json evaluation report");
+    assert_eq!(report["passed"], serde_json::json!(false));
+    assert_eq!(
+        report["resolution_policy"]["has_512_selector"],
+        serde_json::json!(true)
+    );
+    assert_eq!(
+        report["resolution_policy"]["compliant"],
+        serde_json::json!(false)
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn evaluate_model_rejects_invalid_manifest() {
+    let dir = temp_dir("evaluate-model-bad");
+    let path = dir.join("manifest.json");
+    fs::write(&path, "{ not json").expect("write junk manifest");
+    let output = run(&["evaluate-model", path.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(stderr.contains("invalid JSON"), "stderr: {stderr}");
     fs::remove_dir_all(&dir).ok();
 }

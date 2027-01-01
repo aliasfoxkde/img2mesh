@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "model_id": "trellis2-1024-fixture",
+  "family": {
+    "id": "trellis2",
+    "display_name": "TRELLIS.2 (synthetic fixture)",
+    "upstream_repository": "https://github.com/microsoft/TRELLIS",
+    "upstream_revision": "fixture",
+    "task": "single-image-to-3d"
+  },
+  "version": "1.0.0",
+  "files": [
+    {
+      "path": "weights/model.safetensors",
+      "byte_length": 29,
+      "sha256": "a97f3a4bc56ba812135b552fd7110dde3fb6c4bfdbd73ab95714afe06ced250f",
+      "role": "weights",
+      "tensor_inventory": null
+    }
+  ],
+  "architecture": {
+    "note": "synthetic fixture data for the evaluation harness; not a real model"
+  },
+  "preprocessing": {
+    "input_dimensions": [1024, 1024],
+    "normalization": "fixture"
+  },
+  "supported_providers": ["webgpu", "cuda", "vulkan"],
+  "required_operators": [],
+  "licenses": [
+    {
+      "asset_type": "weights",
+      "license_id": "MIT",
+      "license_url": "https://opensource.org/licenses/MIT",
+      "attribution": "Synthetic fixture; no real weights"
+    }
+  ],
+  "attribution": {
+    "source_urls": ["https://github.com/microsoft/TRELLIS"],
+    "authorship": "img2mesh fixture author",
+    "retrieval_date": "2026-12-31"
+  },
+  "baselines": [],
+  "quantizations": [
+    {
+      "method": "Q4_K_M",
+      "baseline_method": "Q8_0",
+      "quality_parity": 0.97,
+      "performance_ratio": 0.78,
+      "memory_ratio": 0.55,
+      "backend_validations": [
+        { "backend": "cuda", "passed": true, "quality_score": 0.98, "latency_ms": 120.0, "memory_bytes": 536870912, "notes": null },
+        { "backend": "vulkan", "passed": true, "quality_score": 0.97, "latency_ms": 150.0, "memory_bytes": 603979776, "notes": null },
+        { "backend": "webgpu", "passed": true, "quality_score": 0.96, "latency_ms": 210.0, "memory_bytes": 805306368, "notes": null }
+      ]
+    },
+    {
+      "method": "Q5_K_M",
+      "baseline_method": "Q8_0",
+      "quality_parity": 0.98,
+      "performance_ratio": 0.85,
+      "memory_ratio": 0.65,
+      "backend_validations": [
+        { "backend": "cuda", "passed": true, "quality_score": 0.99, "latency_ms": 125.0, "memory_bytes": 570425344, "notes": null },
+        { "backend": "vulkan", "passed": true, "quality_score": 0.98, "latency_ms": 155.0, "memory_bytes": 637534208, "notes": null },
+        { "backend": "webgpu", "passed": true, "quality_score": 0.97, "latency_ms": 215.0, "memory_bytes": 838860800, "notes": null }
+      ]
+    },
+    {
+      "method": "Q6_K",
+      "baseline_method": "Q8_0",
+      "quality_parity": 0.99,
+      "performance_ratio": 0.9,
+      "memory_ratio": 0.75,
+      "backend_validations": [
+        { "backend": "cuda", "passed": true, "quality_score": 0.99, "latency_ms": 130.0, "memory_bytes": 603979776, "notes": null },
+        { "backend": "vulkan", "passed": true, "quality_score": 0.99, "latency_ms": 160.0, "memory_bytes": 671088640, "notes": null },
+        { "backend": "webgpu", "passed": true, "quality_score": 0.98, "latency_ms": 220.0, "memory_bytes": 872415232, "notes": null }
+      ]
+    },
+    {
+      "method": "Q8_0",
+      "baseline_method": "Q8_0",
+      "quality_parity": 1.0,
+      "performance_ratio": 1.0,
+      "memory_ratio": 1.0,
+      "backend_validations": [
+        { "backend": "cuda", "passed": true, "quality_score": 1.0, "latency_ms": 140.0, "memory_bytes": 671088640, "notes": null },
+        { "backend": "vulkan", "passed": true, "quality_score": 1.0, "latency_ms": 170.0, "memory_bytes": 738197504, "notes": null },
+        { "backend": "webgpu", "passed": true, "quality_score": 1.0, "latency_ms": 230.0, "memory_bytes": 939524096, "notes": null }
+      ]
+    }
+  ]
+}

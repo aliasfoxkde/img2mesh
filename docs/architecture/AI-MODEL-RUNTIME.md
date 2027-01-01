@@ -97,6 +97,20 @@ Initial evaluation matrix:
 | VGGT / Pi3 family | Multi-view geometry/camera initialization | Compare with SfM baselines; not a replacement for geometric verification |
 | RMBG/segmentation family | Optional mask assistance | Keep separate package, contract and license |
 
+### Evaluation harness
+
+`img2mesh-core::inference_eval` evaluates recorded model-package data against the project's policy gates without running any model:
+
+- **Q8 baseline gate.** Every `QuantizationRecord` must declare a Q8-family baseline (`baseline_method` starting with `Q8`).
+- **Quality parity gate.** `quality_parity` must be a finite score in [0, 1] and at least `MIN_QUALITY_PARITY` (0.95).
+- **Measurement sanity.** `performance_ratio` and `memory_ratio` must be positive finite measurements.
+- **Backend coverage.** Every GPU backend a manifest claims (CUDA/Vulkan/WebGPU, derived from `supported_providers`) must carry a passing `BackendValidation` record with a finite quality score in [0, 1], positive latency and non-zero memory. Records for unclaimed backends are reported as informational.
+- **TRELLIS.2 1024-only policy.** `trellis2`-family manifests must declare `preprocessing.input_dimensions: [1024, 1024]` and must not expose a 512 resolution selector (keys `resolution`, `input_dimensions`, `width`, `height`, `output_resolution`, `resolution_selector`, `target_resolution`).
+
+The CLI exposes this as `img2mesh evaluate-model <manifest.json> [--json]`; the command exits non-zero when any gate fails, so it can serve as a CI gate. `examples/fixtures/model-package-manifest.json` is a synthetic compliant fixture (Q4/Q5/Q6/Q8 records against a Q8_0 baseline).
+
+The harness consumes recorded data; actual model execution, weight download and per-backend benchmarks remain separate concerns (see the roadmap).
+
 ## Precision and parity
 
 No global `fast/quantized` switch. Every model/precision/provider pair must have:

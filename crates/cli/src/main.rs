@@ -267,6 +267,18 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
+    /// Evaluate a model package manifest against the quantization, backend-coverage and resolution policies.
+    #[command(after_help = "Examples:\n  \
+            img2mesh evaluate-model examples/fixtures/model-package-manifest.json\n  \
+            img2mesh evaluate-model manifest.json --json")]
+    EvaluateModel {
+        /// Model package manifest JSON path.
+        #[arg(value_name = "MANIFEST")]
+        manifest: PathBuf,
+        /// Print the evaluation report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
+    },
     /// Run deterministic core benchmarks over checked-in fixtures.
     #[command(after_help = "Examples:\n  \
             img2mesh bench --fixtures examples --iterations 100 --output bench_report.json\n  \
@@ -583,6 +595,101 @@ fn main() -> Result<()> {
                 package.version,
                 package.files.len()
             );
+        }
+        Command::EvaluateModel { manifest, json } => {
+            let contents = fs::read_to_string(&manifest)
+                .with_context(|| format!("could not read {}", manifest.display()))?;
+            let package: img2mesh_core::model_package::ModelPackageManifest =
+                serde_json::from_str(&contents)
+                    .with_context(|| format!("invalid JSON in {}", manifest.display()))?;
+            package
+                .validate()
+                .context("model package manifest validation failed")?;
+            let report = img2mesh_core::inference_eval::evaluate_model_package(&package);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "Model evaluation: {} v{} (family {})",
+                    report.model_id, report.model_version, report.family_id
+                );
+                if report.quantizations.is_empty() {
+                    println!("Quantization records: 0 (nothing to evaluate)");
+                } else {
+                    println!("Quantization records: {}", report.quantizations.len());
+                    for verdict in &report.quantizations {
+                        println!(
+                            "  {} (baseline {}): {}",
+                            verdict.method,
+                            verdict.baseline_method,
+                            if verdict.passed { "PASS" } else { "FAIL" }
+                        );
+                        println!(
+                            "    quality parity {:.3} (min {:.2}), performance {:.2}x, memory {:.2}x",
+                            verdict.quality_parity,
+                            img2mesh_core::inference_eval::MIN_QUALITY_PARITY,
+                            verdict.performance_ratio,
+                            verdict.memory_ratio
+                        );
+                        for entry in &verdict.backend_coverage {
+                            let status = match entry.passed {
+                                Some(true) => "PASS",
+                                Some(false) => "FAIL",
+                                None => "MISSING",
+                            };
+                            println!(
+                                "    backend {} ({}): {}",
+                                entry.backend,
+                                if entry.required {
+                                    "required"
+                                } else {
+                                    "informational"
+                                },
+                                status
+                            );
+                        }
+                        for reason in &verdict.reasons {
+                            println!("    - {reason}");
+                        }
+                    }
+                }
+                let policy = &report.resolution_policy;
+                if policy.applicable {
+                    println!(
+                        "Resolution policy ({} 1024-only): {}",
+                        policy.family_id,
+                        if policy.compliant { "PASS" } else { "FAIL" }
+                    );
+                    match policy.declared_dimensions {
+                        Some([width, height]) => {
+                            println!("    declared input dimensions: [{width}, {height}]")
+                        }
+                        None => println!("    declared input dimensions: none"),
+                    }
+                    println!(
+                        "    512 selector present: {}",
+                        if policy.has_512_selector { "yes" } else { "no" }
+                    );
+                    for reason in &policy.reasons {
+                        println!("    - {reason}");
+                    }
+                } else {
+                    println!(
+                        "Resolution policy: not applicable (family {})",
+                        policy.family_id
+                    );
+                }
+                println!("Overall: {}", if report.passed { "PASS" } else { "FAIL" });
+                for reason in &report.reasons {
+                    println!("  - {reason}");
+                }
+            }
+            if !report.passed {
+                bail!(
+                    "model evaluation failed with {} reason(s)",
+                    report.reasons.len()
+                );
+            }
         }
         Command::Relief {
             mask,

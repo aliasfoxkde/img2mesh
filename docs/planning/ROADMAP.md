@@ -89,9 +89,9 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **Research:** TripoSG and TRELLIS.2 comparison on local/remote backends planned. TRELLIS.2 requires 4B parameters and documented Linux/NVIDIA setup with at least 24 GB GPU memory. Not a tiny browser model.
 
-**Planned:** TRELLIS.2 1024-only output strategy. No 512 selector; audit shared vs resolution-specific transformers. Benchmark standalone-1024 vs 1024-cascade on quality/topology/memory/performance.
+**In progress:** TRELLIS.2 1024-only output strategy. Policy enforcement implemented in the evaluation harness (`inference_eval`): trellis2 manifests must declare 1024×1024 input dimensions and must not expose a 512 resolution selector; CLI `evaluate-model` reports compliance and exits non-zero on violation. Audit of shared vs resolution-specific transformers and standalone-1024 vs 1024-cascade benchmarks remain planned (require model weights).
 
-**Planned:** Q4/Q5/Q6/Q8 GGUF quantization evaluation with Q8 baseline and per-backend (CUDA/Vulkan/WebGPU) validation.
+**In progress:** Q4/Q5/Q6/Q8 GGUF quantization evaluation. Evaluation harness implemented (`inference_eval` + CLI `evaluate-model`): Q8-family baseline gate, minimum quality parity 0.95, positive finite performance/memory ratios, per-backend (CUDA/Vulkan/WebGPU) coverage checks derived from claimed providers; synthetic compliant fixture in `examples/fixtures/model-package-manifest.json`. Actual per-backend benchmarks against real weights remain planned.
 
 **In progress:** Component-aware model registry implemented in core (`model_registry`): per-component register/load/release with device/system residency, memory budgets with `BudgetExceeded` enforcement, `release_all`, per-model listing and `MemoryReport` (device/system bytes, budgets, remaining capacity, loaded count). Adapter integration reporting real device memory remains planned.
 
