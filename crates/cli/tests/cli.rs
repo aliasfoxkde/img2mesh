@@ -68,6 +68,7 @@ fn help_lists_every_subcommand_with_examples() {
         "init",
         "validate",
         "relief",
+        "segment",
         "capture-qa",
         "sf-m",
         "dense-reconstruction",
@@ -732,6 +733,75 @@ fn worker_starts_and_reports_jobs_dir() {
     assert!(
         stderr.contains("img2mesh worker running"),
         "worker did not announce itself: {stderr}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn segment_writes_mask_json_from_generated_image() {
+    let dir = temp_dir("segment");
+    // 16×16 light background with a dark 4×4 subject in the centre.
+    let mut pixels = vec![240u8; 16 * 16 * 3];
+    for y in 6..10 {
+        for x in 6..10 {
+            let base = (y * 16 + x) * 3;
+            pixels[base] = 30;
+            pixels[base + 1] = 30;
+            pixels[base + 2] = 30;
+        }
+    }
+    let image_path = dir.join("subject.png");
+    let buffer = image::ImageBuffer::from_raw(16, 16, pixels).expect("image buffer");
+    image::DynamicImage::ImageRgb8(buffer)
+        .save(&image_path)
+        .expect("save test image");
+    let mask_path = dir.join("mask.json");
+    let output = run_in(
+        &dir,
+        &[
+            "segment",
+            "--image",
+            image_path.to_str().unwrap(),
+            "--output",
+            mask_path.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "segment failed: {}",
+        stderr_of(&output)
+    );
+    let stdout = stdout_of(&output);
+    assert!(stdout.contains("16 object pixels"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("background [240, 240, 240]"),
+        "stdout: {stdout}"
+    );
+    let mask: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&mask_path).expect("mask file")).unwrap();
+    assert_eq!(mask["width"], 16);
+    assert_eq!(mask["height"], 16);
+    let object = mask["pixels"]
+        .as_array()
+        .expect("pixels array")
+        .iter()
+        .filter(|flag| flag.as_bool() == Some(true))
+        .count();
+    assert_eq!(object, 16);
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn segment_rejects_undecodable_input() {
+    let dir = temp_dir("segment-bad");
+    let bad = dir.join("not-an-image.png");
+    fs::write(&bad, b"definitely not a png").expect("write junk file");
+    let output = run_in(&dir, &["segment", "--image", bad.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let stderr = stderr_of(&output);
+    assert!(
+        stderr.contains("could not decode image"),
+        "stderr: {stderr}"
     );
     fs::remove_dir_all(&dir).ok();
 }

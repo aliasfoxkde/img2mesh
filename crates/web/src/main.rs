@@ -350,6 +350,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (relief_download, set_relief_download) = signal(None::<ReliefDownload>);
     let (relief_mesh, set_relief_mesh) = signal(None::<TriangleMesh>);
     let (relief_yaw, set_relief_yaw) = signal(28.0_f64);
+    let (segment_status, set_segment_status) = signal(None::<String>);
     let (decoded_images, set_decoded_images) =
         signal(Vec::<img2mesh_core::image_decode::DecodedImage>::new());
     let (image_decode_status, set_image_decode_status) = signal("No images decoded".to_string());
@@ -578,6 +579,70 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         {
             set_relief_status.set(Some(format!("Preview update failed: {error}")));
         }
+    };
+    let on_segment_changed = move |event: Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let Some(file) = files.item(0) else {
+            return;
+        };
+        let name = file.name();
+        wasm_bindgen_futures::spawn_local(async move {
+            let array_buffer = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
+            {
+                Ok(buffer) => buffer,
+                Err(_) => {
+                    set_segment_status.set(Some(format!("{name}: failed to read file")));
+                    return;
+                }
+            };
+            let bytes = js_sys::Uint8Array::new(&array_buffer).to_vec();
+            let decoded = match decode_image(&bytes) {
+                Ok(decoded) => decoded,
+                Err(error) => {
+                    set_segment_status.set(Some(format!("{name}: decode failed: {error}")));
+                    return;
+                }
+            };
+            let options = img2mesh_core::segmentation::SegmentationOptions::default();
+            match img2mesh_core::segmentation::segment_subject(
+                &decoded.pixels,
+                decoded.dimensions,
+                &options,
+            ) {
+                Ok((mask, report)) => match serde_json::to_string_pretty(&mask) {
+                    Ok(json) => {
+                        set_mask_json.set(json);
+                        set_segment_status.set(Some(format!(
+                            "Segmented {name}: {}×{} mask, {} object pixels, background {:?}, {} speck pixels removed{}",
+                            report.mask_width,
+                            report.mask_height,
+                            report.object_pixels,
+                            report.background_color,
+                            report.removed_speck_pixels,
+                            if report.downsampled {
+                                ", downsampled"
+                            } else {
+                                ""
+                            }
+                        )));
+                    }
+                    Err(error) => {
+                        set_segment_status.set(Some(format!("Mask serialization failed: {error}")));
+                    }
+                },
+                Err(error) => {
+                    set_segment_status.set(Some(format!("Segmentation failed: {error}")));
+                }
+            }
+        });
     };
     let on_save_project = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
@@ -1588,6 +1653,14 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <h2>"Silhouette to 3D relief"</h2>
                                     <p>"Paste a row-major binary mask. The Rust/WASM core creates a closed, extruded OBJ mesh locally. This adds thickness and boundary walls; it does not predict the real back, top or hidden shape."</p>
                                 </div>
+                                <div class="relief-segment">
+                                    <label class="asset-import-button" for="segment-input">"Segment an image into a mask"</label>
+                                    <input id="segment-input" type="file" accept="image/jpeg,image/png,image/webp" hidden on:change=on_segment_changed />
+                                </div>
+                                {move || match segment_status.get() {
+                                    Some(status) => view! { <div class="relief-status">{status}</div> }.into_any(),
+                                    None => ().into_any(),
+                                }}
                                 <label class="field-label" for="mask-json">"Binary mask JSON"</label>
                                 <textarea id="mask-json" class="mask-json" rows="12" prop:value=move || mask_json.get() on:input=move |event| set_mask_json.set(event_target_value(&event))></textarea>
                                 <div class="relief-controls">
@@ -1600,7 +1673,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <label class="field-label" for="relief-yaw">"Orbit preview"</label>
                                     <input id="relief-yaw" type="range" min="-180" max="180" step="1" prop:value=move || relief_yaw.get().to_string() on:input=on_relief_yaw_changed />
                                 </div>
-                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. Preview samples up to 12,000 triangles. A sample mask is preloaded."</p>
+                                <p class="drop-hint">"Maximum mask size: 512 × 512 pixels. true = foreground, false = background. Preview samples up to 12,000 triangles. A sample mask is preloaded. \"Segment an image\" runs a classical border-background flood fill locally (no AI); it works best on subjects with a reasonably uniform backdrop."</p>
                                 {move || match relief_status.get() {
                                     Some(status) => view! { <div class="relief-status">{status}</div> }.into_any(),
                                     None => view! { <div class="relief-status muted">"Ready for a binary mask."</div> }.into_any(),

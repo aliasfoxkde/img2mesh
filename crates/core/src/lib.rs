@@ -18,6 +18,7 @@ pub mod project;
 pub mod reconstruction;
 pub mod relief;
 pub mod runtime_adapter;
+pub mod segmentation;
 pub mod sfm;
 pub mod sfm_geometry;
 pub mod triangulation;

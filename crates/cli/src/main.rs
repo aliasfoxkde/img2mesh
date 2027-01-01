@@ -83,6 +83,27 @@ enum Command {
         #[arg(long, default_value = "relief.obj")]
         output: PathBuf,
     },
+    /// Segment a single image into a binary mask (border-background flood fill).
+    #[command(after_help = "Examples:\n  \
+            img2mesh segment --image photo.jpg --output mask.json\n  \
+            img2mesh segment --image photo.jpg --tolerance 80 --min-component 32")]
+    Segment {
+        /// Input image (jpg/jpeg/png/webp).
+        #[arg(long)]
+        image: PathBuf,
+        /// Output mask JSON path.
+        #[arg(long, default_value = "mask.json")]
+        output: PathBuf,
+        /// Background colour tolerance (Euclidean RGB distance, 0–441).
+        #[arg(long, default_value_t = 60)]
+        tolerance: u16,
+        /// Minimum foreground component size in pixels (speck removal).
+        #[arg(long, default_value_t = 16)]
+        min_component: usize,
+        /// Longest working side; larger images are box-downsampled.
+        #[arg(long, default_value_t = 512)]
+        max_dimension: u32,
+    },
     /// Run capture QA (blur, exposure, duplicates, overlap) on an image directory.
     #[command(after_help = "Examples:\n  \
             img2mesh capture-qa --input ./photos --output capture_qa_report.json\n  \
@@ -581,6 +602,44 @@ fn main() -> Result<()> {
                 mesh.vertices.len(),
                 mesh.triangles.len(),
                 output.display()
+            );
+        }
+        Command::Segment {
+            image,
+            output,
+            tolerance,
+            min_component,
+            max_dimension,
+        } => {
+            let decoded = image::open(&image)
+                .with_context(|| format!("could not decode image {}", image.display()))?;
+            let rgb = decoded.to_rgb8();
+            let (width, height) = rgb.dimensions();
+            let options = img2mesh_core::segmentation::SegmentationOptions {
+                color_tolerance: tolerance,
+                min_component_pixels: min_component,
+                max_dimension,
+            };
+            let (mask, report) = img2mesh_core::segmentation::segment_subject(
+                rgb.as_raw(),
+                (width, height),
+                &options,
+            )
+            .context("segmentation failed")?;
+            write_json(&output, &mask)?;
+            println!(
+                "Segmented {}: {}×{} mask, {} object pixels, background {:?}, {} speck pixels removed{}",
+                image.display(),
+                report.mask_width,
+                report.mask_height,
+                report.object_pixels,
+                report.background_color,
+                report.removed_speck_pixels,
+                if report.downsampled {
+                    ", downsampled"
+                } else {
+                    ""
+                }
             );
         }
         Command::CaptureQa {
