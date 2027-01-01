@@ -487,6 +487,54 @@ pub async fn inspect_storage() -> Result<StorageQuota, AssetStorageError> {
     })
 }
 
+/// Browser storage estimate for the whole origin (OPFS + IndexedDB + cache).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct StorageEstimate {
+    /// Bytes currently used by this origin, as reported by the browser.
+    pub usage_bytes: u64,
+    /// Quota granted to this origin in bytes; 0 when the browser does not
+    /// report a quota.
+    pub quota_bytes: u64,
+}
+
+/// Read `navigator.storage.estimate()` for the origin.
+///
+/// Returns zeros when the StorageManager API is unavailable (for example in
+/// non-secure contexts), so callers can render a neutral indicator instead of
+/// failing.
+pub async fn storage_estimate() -> Result<StorageEstimate, AssetStorageError> {
+    let window = web_sys::window()
+        .ok_or_else(|| AssetStorageError::FileSystem("no browser window available".into()))?;
+    let navigator = Reflect::get(&window, &JsValue::from_str("navigator"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let storage = Reflect::get(&navigator, &JsValue::from_str("storage"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let estimate = Reflect::get(&storage, &JsValue::from_str("estimate"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let estimate_fn: Function = estimate.dyn_into().map_err(|_| {
+        AssetStorageError::FileSystem("navigator.storage.estimate is unavailable".into())
+    })?;
+    let promise: Promise = estimate_fn
+        .call0(&storage)
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .into();
+    let result = JsFuture::from(promise)
+        .await
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let usage = Reflect::get(&result, &JsValue::from_str("usage"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .as_f64()
+        .unwrap_or(0.0);
+    let quota = Reflect::get(&result, &JsValue::from_str("quota"))
+        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
+        .as_f64()
+        .unwrap_or(0.0);
+    Ok(StorageEstimate {
+        usage_bytes: usage.max(0.0) as u64,
+        quota_bytes: quota.max(0.0) as u64,
+    })
+}
+
 /// Delete all assets for a project.
 pub async fn delete_project_assets(project_id: &str) -> Result<(), AssetStorageError> {
     let assets_root = get_assets_root().await?;

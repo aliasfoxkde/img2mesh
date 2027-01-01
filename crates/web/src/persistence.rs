@@ -12,7 +12,9 @@ use wasm_bindgen::JsCast;
 use wasm_bindgen::JsValue;
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen_futures::JsFuture;
-use web_sys::{IdbDatabase, IdbFactory, IdbOpenDbRequest, IdbRequest, IdbTransactionMode};
+use web_sys::{
+    IdbDatabase, IdbFactory, IdbKeyRange, IdbOpenDbRequest, IdbRequest, IdbTransactionMode,
+};
 
 const DB_NAME: &str = "img2mesh-projects";
 const DB_VERSION: u32 = 1;
@@ -303,30 +305,41 @@ pub async fn load_project(project_id: &str) -> Result<LoadedProject, Persistence
         .map_err(PersistenceError::IndexedDb)?;
     let prefix = format!("{project_id}/");
 
-    // Get all keys and filter by prefix.
-    let keys_request = store.get_all_keys().map_err(PersistenceError::IndexedDb)?;
+    // Fetch all files for this project in a single request. Using a key range
+    // avoids the transaction auto-closing between a key listing and
+    // individual gets (IndexedDB transactions end when no requests are
+    // pending in the current task).
+    let lower = JsValue::from_str(&prefix);
+    let upper = JsValue::from_str(&format!("{prefix}\u{10FFFF}"));
+    let range = IdbKeyRange::bound(&lower, &upper)
+        .map_err(|e| PersistenceError::Other(format!("Invalid key range: {e:?}")))?;
+    let range_js: JsValue = range.clone().into();
+    let values_request = store
+        .get_all_with_key(&range_js)
+        .map_err(PersistenceError::IndexedDb)?;
+    let keys_request = store
+        .get_all_keys_with_key(&range_js)
+        .map_err(PersistenceError::IndexedDb)?;
+    let values_result = JsFuture::from(request_to_promise(&values_request))
+        .await
+        .map_err(PersistenceError::IndexedDb)?;
     let keys_result = JsFuture::from(request_to_promise(&keys_request))
         .await
         .map_err(PersistenceError::IndexedDb)?;
+    let values_array: Array = values_result
+        .dyn_into()
+        .map_err(|_| PersistenceError::Other("File value listing is not an array".into()))?;
     let keys_array: Array = keys_result
         .dyn_into()
         .map_err(|_| PersistenceError::Other("File key listing is not an array".into()))?;
 
     let mut files = Vec::new();
-    for index in 0..keys_array.length() {
+    for index in 0..values_array.length() {
         let key = keys_array.get(index);
         let Some(key_str) = key.as_string() else {
             continue;
         };
-        if !key_str.starts_with(&prefix) {
-            continue;
-        }
-        let get_request = store
-            .get(&JsValue::from_str(&key_str))
-            .map_err(PersistenceError::IndexedDb)?;
-        let bytes_value = JsFuture::from(request_to_promise(&get_request))
-            .await
-            .map_err(PersistenceError::IndexedDb)?;
+        let bytes_value = values_array.get(index);
         let bytes = js_sys::Uint8Array::new(&bytes_value).to_vec();
         let relative = key_str
             .strip_prefix(&prefix)

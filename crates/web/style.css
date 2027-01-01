@@ -11,4 +11,22 @@
 
 .viewer-area{padding:22px;display:flex;flex-direction:column;gap:13px;max-width:1100px}.viewer-intro h2{font-size:19px;margin:7px 0}.viewer-intro p{font-size:11px;line-height:1.7;color:#91a2b8;margin:0 0 3px;max-width:720px}.viewer-controls{display:flex;gap:9px;flex-wrap:wrap}.viewer-controls .button{min-height:37px}.viewer-canvas-container{border:1px solid #293b53;border-radius:10px;background:#0a121e;padding:12px}.viewer-canvas-container canvas{display:block;width:100%;height:auto;max-height:640px;object-fit:contain;border-radius:7px;background:#1a1a1a}.viewer-status{border:1px solid #36516e;background:#14253a;border-radius:8px;padding:11px 13px;color:#b9d1ef;font-size:10px;line-height:1.6;overflow-wrap:break-word}.viewer-settings{display:flex;gap:16px;flex-wrap:wrap;padding:12px;border:1px solid #293b53;border-radius:10px;background:#0a121e}.viewer-setting-group{display:flex;flex-direction:column;gap:6px}.viewer-setting-group input[type=color]{width:60px;height:32px;border:1px solid #2b3d56;border-radius:6px;background:#09111c;cursor:pointer}.viewer-setting-group input[type=checkbox]{width:18px;height:18px;accent-color:#83b2ff;cursor:pointer}
 @media(max-width:760px){.viewer-area{padding:12px}.viewer-controls{flex-direction:column}.viewer-controls .button{width:100%}.viewer-settings{flex-direction:column}}
-.hidden{display:none}
+.hidden{display:none!important}
+
+.toolbar-right{display:flex;align-items:center;gap:10px}
+.panels-toggle{display:none;padding:6px 11px;font-size:10px;min-height:30px}
+.quota-indicator{margin-top:9px;display:flex;flex-direction:column;gap:5px}
+.quota-indicator small{font-size:8px;color:#7f91a8;line-height:1.5}
+.quota-bar{height:6px;border-radius:4px;background:#1a2740;overflow:hidden;border:1px solid #26364e}
+.quota-fill{height:100%;background:linear-gradient(90deg,#5f9df5,#7c6ff0);border-radius:4px;transition:width .25s ease}
+.recon-progress{display:flex;flex-direction:column;gap:5px}
+.recon-progress small{font-size:8px;color:#7f91a8}
+.recon-progress-bar{height:7px;border-radius:4px;background:#1a2740;overflow:hidden;border:1px solid #26364e}
+.recon-progress-fill{height:100%;background:linear-gradient(90deg,#4fc3a1,#5f9df5);border-radius:4px;transition:width .25s ease}
+@media(max-width:1050px){
+.panels-toggle{display:inline-flex}
+.studio-layout.panels-open .inspector-sidebar{display:block;grid-column:1/-1;border-left:0;border-top:1px solid #29374c}
+}
+@media(max-width:760px){
+.studio-layout.panels-open .studio-sidebar{display:block;border-right:0;border-bottom:1px solid #29374c}
+}

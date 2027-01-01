@@ -1,6 +1,6 @@
 # Implementation Tracker
 
-Last updated: 2026-12-31
+Last updated: 2027-01-01
 
 ## Status policy
 
@@ -25,7 +25,7 @@ Last updated: 2026-12-31
 | HTTP API | Implemented | Loopback health/capability, `POST /api/v1/relief`, `POST /api/v1/splats/validate` (PLY body) and `POST /api/v1/crs/validate` endpoints |
 | MCP | Implemented | `capabilities`, `validate_project_manifest`, `extrude_mask`, `validate_crs`, `inspect_project` and `export_project` stdio tools |
 | Leptos CSR UI | Starter implementation | Landing, 12-page offline-capable Markdown docs reader, Studio shell, local file-selection preview, WASM relief-to-OBJ with bounded Canvas2D preview/yaw, and local image-to-mask segmentation feeding the relief tool |
-| Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations; Studio saves original capture bytes with the manifest under a stable project ID, supports reopening (manifest + assets) and deleting saved projects |
+| Browser project persistence | Implemented | IndexedDB schema v1 with projects/files stores, save/list/load/delete operations; Studio saves original capture bytes with the manifest under a stable project ID, supports reopening (manifest + assets) and deleting saved projects. Reopen now restores decoded images into the capture list (fixed signal binding); file loading uses a single IndexedDB key-range request to avoid transaction auto-close |
 | OPFS asset storage | Implemented | Content-hash-keyed asset storage in OPFS with write/read/delete/list operations, quota inspection, Studio UI integration with store/list/verify/delete buttons, per-asset hash list and storage status display |
 | Image decode and metadata | Implemented | Safe JPEG/PNG/WebP decoding with format validation, raw EXIF/XMP preservation, normalized capture metadata (dimensions, timestamp, camera, lens, focal length, exposure, GPS, orientation) and provenance tracking |
 | 3D viewer | Implemented | Three.js viewer adapter with byte-based mesh/point-cloud/splat loaders, content-based format detection, dedicated splat point-sprite renderer (documented approximation of 3DGS), continuous render loop started on init, pending-model queue drained on init, WebGL2/WebGPU capability report in viewer status; viewer UI in Studio with canvas, controls and status display |

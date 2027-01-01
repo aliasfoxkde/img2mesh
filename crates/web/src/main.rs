@@ -26,6 +26,21 @@ struct ReliefDownload {
     triangles: usize,
 }
 
+/// Human-readable byte size for resource indicators (B/KB/MB/GB).
+fn format_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
+}
+
 /// Reduce a user-supplied file name to a single safe path segment.
 ///
 /// Strips directory components and characters that are unsafe in project
@@ -330,7 +345,10 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (saved_projects, set_saved_projects) = signal(Vec::<persistence::ProjectSummary>::new());
     let (asset_status, set_asset_status) = signal("No assets stored".to_string());
     let (storage_quota, set_storage_quota) = signal(None::<asset_storage::StorageQuota>);
+    let (storage_estimate, set_storage_estimate) = signal(None::<asset_storage::StorageEstimate>);
     let (asset_list, set_asset_list) = signal(Vec::<String>::new());
+    // Narrow screens hide the sidebars by default; this toggles them.
+    let (panels_open, set_panels_open) = signal(false);
     let (mask_json, set_mask_json) = signal(
         r#"{
   "width": 5,
@@ -374,6 +392,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let (current_project_id, set_current_project_id) = signal(None::<String>);
     let (decoded_names, set_decoded_names) = signal(Vec::<String>::new());
     let (reconstruction_running, set_reconstruction_running) = signal(false);
+    // 0.0–1.0 progress across the six pipeline stages, for the progress bar.
+    let (reconstruction_progress, set_reconstruction_progress) = signal(0.0_f64);
     // Cancellation is checked cooperatively between pipeline stages.
     // Models imported before the viewer initializes are queued here.
     thread_local! {
@@ -769,8 +789,11 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                             )),
                         }
                     }
+                    let count = names.len();
                     set_decoded_images.set(decoded);
-                    set_decoded_names.set(names);
+                    set_decoded_names.set(names.clone());
+                    set_capture_names.set(names);
+                    set_image_decode_status.set(format!("Reopened {count} images"));
                     set_project_status.set(format!("Reopened: {}", loaded.manifest.name));
                 }
                 Err(e) => set_project_status.set(format!("Reopen failed: {e}")),
@@ -833,11 +856,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 Ok(quota) => {
                     set_storage_quota.set(Some(quota.clone()));
                     set_asset_status.set(format!(
-                        "{} asset(s) in {} project(s), {} bytes used",
-                        quota.asset_count, quota.project_count, quota.used_bytes
+                        "{} asset(s) in {} project(s), {} used",
+                        quota.asset_count,
+                        quota.project_count,
+                        format_bytes(quota.used_bytes)
                     ));
                 }
                 Err(e) => set_asset_status.set(format!("Storage inspection failed: {e}")),
+            }
+            if let Ok(estimate) = asset_storage::storage_estimate().await {
+                set_storage_estimate.set(Some(estimate));
             }
         });
     };
@@ -1006,6 +1034,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let on_run_reconstruction = move |_| {
         CANCEL_FLAG.with(|f| f.set(false));
         set_reconstruction_running.set(true);
+        set_reconstruction_progress.set(0.0);
         wasm_bindgen_futures::spawn_local(async move {
             set_reconstruction_status.set("Running reconstruction pipeline…".to_string());
 
@@ -1047,6 +1076,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Running capture QA…".to_string());
+            set_reconstruction_progress.set(1.0 / 6.0);
             let qa_settings = img2mesh_core::reconstruction::CaptureQaSettings::default();
             match img2mesh_core::capture_qa::analyze_captures(&images, &qa_settings) {
                 Ok(results) => {
@@ -1071,6 +1101,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Extracting features…".to_string());
+            set_reconstruction_progress.set(2.0 / 6.0);
             let feature_settings =
                 img2mesh_core::reconstruction::FeatureExtractionSettings::default();
             let mut features = Vec::new();
@@ -1092,6 +1123,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Matching features…".to_string());
+            set_reconstruction_progress.set(3.0 / 6.0);
             let mut matches = Vec::new();
             for i in 0..features.len() {
                 for j in (i + 1)..features.len() {
@@ -1114,6 +1146,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Running SfM…".to_string());
+            set_reconstruction_progress.set(4.0 / 6.0);
             let sfm_settings = img2mesh_core::reconstruction::SfMSettings::default();
             match img2mesh_core::sfm::run_sfm(&features, &matches, &sfm_settings) {
                 Ok(sfm_result) => {
@@ -1138,6 +1171,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Running dense reconstruction…".to_string());
+            set_reconstruction_progress.set(5.0 / 6.0);
             let dense_settings =
                 img2mesh_core::reconstruction::DenseReconstructionSettings::default();
             let mut depth_maps = Vec::new();
@@ -1182,6 +1216,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 return;
             }
             set_reconstruction_status.set("Generating mesh…".to_string());
+            set_reconstruction_progress.set(5.5 / 6.0);
             let mesh_settings =
                 img2mesh_core::reconstruction::SurfaceReconstructionSettings::default();
             if let Some(point_cloud) = reconstruction_point_cloud.get() {
@@ -1204,6 +1239,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
 
             set_reconstruction_running.set(false);
+            set_reconstruction_progress.set(1.0);
             set_reconstruction_status.set("Reconstruction pipeline complete!".to_string());
         });
     };
@@ -1495,13 +1531,21 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         }
     };
 
+    // Report the origin storage estimate once on mount so the resource
+    // indicator is populated without requiring a manual inspection.
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(estimate) = asset_storage::storage_estimate().await {
+            set_storage_estimate.set(Some(estimate));
+        }
+    });
+
     view! {
         <section class="studio-shell">
             <div class="studio-header">
                 <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or try deterministic silhouette relief."</p></div>
                 <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill"><i></i>"LOCAL SESSION"</span></div>
             </div>
-            <div class="studio-layout">
+            <div class="studio-layout" class:panels-open=move || panels_open.get()>
                 <aside class="studio-sidebar">
                     <div class="panel-heading"><span>"PROJECT"</span><span class="panel-menu">"•••"</span></div>
                     <label class="field-label" for="project-name">"Project name"</label>
@@ -1547,7 +1591,35 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <button class="button button-secondary" on:click=on_verify_assets>"Verify assets"</button>
                     <button class="button button-secondary" on:click=on_inspect_storage>"Inspect storage"</button>
                     <div class="project-status">{move || asset_status.get()}</div>
-                    {move || storage_quota.get().map(|q| view! { <div class="project-status"><small>{format!("{} assets · {} projects · {} bytes", q.asset_count, q.project_count, q.used_bytes)}</small></div> })}
+                    {move || storage_quota.get().map(|q| view! { <div class="project-status"><small>{format!("{} assets · {} projects · {} used", q.asset_count, q.project_count, format_bytes(q.used_bytes))}</small></div> })}
+                    {move || storage_estimate.get().map(|e| {
+                        let fraction = if e.quota_bytes > 0 {
+                            (e.usage_bytes as f64 / e.quota_bytes as f64).min(1.0)
+                        } else {
+                            0.0
+                        };
+                        let label = if e.quota_bytes > 0 {
+                            format!(
+                                "{} of {} origin storage used",
+                                format_bytes(e.usage_bytes),
+                                format_bytes(e.quota_bytes)
+                            )
+                        } else {
+                            format!("{} origin storage used", format_bytes(e.usage_bytes))
+                        };
+                        let aria_label = label.clone();
+                        view! {
+                            <div class="quota-indicator">
+                                <div class="quota-bar" role="progressbar"
+                                    aria-label=aria_label
+                                    aria-valuenow={(fraction * 100.0).round() as i32}
+                                    aria-valuemin="0" aria-valuemax="100">
+                                    <div class="quota-fill" style=format!("width: {:.1}%", fraction * 100.0)></div>
+                                </div>
+                                <small>{label}</small>
+                            </div>
+                        }
+                    })}
                     {move || {
                         let hashes = asset_list.get();
                         if hashes.is_empty() {
@@ -1575,7 +1647,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 <section class="workspace-main">
                     <div class="workspace-toolbar">
                         <div class="breadcrumb"><span>"Projects"</span><b>"/"</b><strong>{move || project_name.get()}</strong></div>
-                        <span class="prototype-label">"FOUNDATION PROTOTYPE"</span>
+                        <div class="toolbar-right">
+                            <button
+                                class="button button-secondary panels-toggle"
+                                aria-expanded=move || panels_open.get().to_string()
+                                on:click=move |_| set_panels_open.update(|open| *open = !*open)
+                            >
+                                "Panels"
+                            </button>
+                            <span class="prototype-label">"FOUNDATION PROTOTYPE"</span>
+                        </div>
                     </div>
                     <div class="workspace-tabs">
                         <button class:tab-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())>"Capture intake"</button>
@@ -1631,6 +1712,22 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 </div>
                                 <div class="reconstruction-status" aria-live="polite">
                                     <span>{move || reconstruction_status.get()}</span>
+                                </div>
+                                <div class="recon-progress" class:hidden=move || !reconstruction_running.get()>
+                                    {move || {
+                                        let percent = reconstruction_progress.get() * 100.0;
+                                        view! {
+                                            <div class="recon-progress-bar" role="progressbar"
+                                                aria-valuenow={(percent).round() as i32}
+                                                aria-valuemin="0" aria-valuemax="100"
+                                                aria-label="Reconstruction pipeline progress">
+                                                <div class="recon-progress-fill"
+                                                    style=format!("width: {:.1}%", percent)>
+                                                </div>
+                                            </div>
+                                            <small>{format!("stage progress {:.0}%", percent)}</small>
+                                        }
+                                    }}
                                 </div>
                                 <div class="reconstruction-results">
                                     <div class="result-card">
@@ -1743,7 +1840,11 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
 
                 <aside class="inspector-sidebar">
                     <div class="panel-heading"><span>"INSPECTOR"</span><span class="inspector-icon">"⌘"</span></div>
-                    <div class="inspector-group"><span class="inspector-label">"PROJECT STATUS"</span><strong>"Not saved"</strong><p>"This is a temporary browser session. Persistent project storage is a next milestone."</p></div>
+                    <div class="inspector-group">
+                        <span class="inspector-label">"PROJECT STATUS"</span>
+                        <strong>{move || project_status.get()}</strong>
+                        <p>"Projects persist in this browser with IndexedDB; capture assets are stored in OPFS under content hashes."</p>
+                    </div>
                     <div class="inspector-group"><span class="inspector-label">"SELECTED CAPTURES"</span><div class="inspector-metric">{move || capture_names.get().len()}<small>"images"</small></div></div>
                     <div class="inspector-group">
                         <span class="inspector-label">"3D ASSET IMPORT"</span>
