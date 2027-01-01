@@ -894,6 +894,88 @@ pub fn fit_transform_parameters(
     }
 }
 
+/// Convert a point between WGS84 geographic (EPSG:4326) and Web Mercator
+/// projected (EPSG:3857) coordinate reference systems.
+///
+/// Supports:
+/// - WGS84 (lat/lon in degrees) → Web Mercator (x/y in meters)
+/// - Web Mercator (x/y in meters) → WGS84 (lat/lon in degrees)
+/// - Identity (same CRS)
+///
+/// The conversion uses the standard Mercator projection formulas with the
+/// WGS84 semi-major axis (6378137.0 m). Latitudes beyond ±85.06 degrees are
+/// rejected for Web Mercator (the projection diverges at the poles).
+pub fn convert_crs_point(
+    point: [f64; 3],
+    source_crs: &CoordinateReferenceSystem,
+    target_crs: &CoordinateReferenceSystem,
+) -> Result<[f64; 3], String> {
+    validate_crs(source_crs)?;
+    validate_crs(target_crs)?;
+
+    let source_is_wgs84 = source_crs.epsg_code == Some(4326);
+    let source_is_web_mercator = source_crs.epsg_code == Some(3857);
+    let target_is_wgs84 = target_crs.epsg_code == Some(4326);
+    let target_is_web_mercator = target_crs.epsg_code == Some(3857);
+
+    if source_is_wgs84 && target_is_web_mercator {
+        let (lat, lon, alt) = (point[0], point[1], point[2]);
+        let (x, y) = wgs84_to_web_mercator(lat, lon)?;
+        Ok([x, y, alt])
+    } else if source_is_web_mercator && target_is_wgs84 {
+        let (x, y, alt) = (point[0], point[1], point[2]);
+        let (lat, lon) = web_mercator_to_wgs84(x, y)?;
+        Ok([lat, lon, alt])
+    } else if source_crs.epsg_code == target_crs.epsg_code {
+        Ok(point)
+    } else {
+        Err(format!(
+            "CRS conversion from EPSG:{} to EPSG:{} is not supported; only WGS84 (4326) ↔ Web Mercator (3857) is implemented",
+            source_crs.epsg_code.unwrap_or(0),
+            target_crs.epsg_code.unwrap_or(0)
+        ))
+    }
+}
+
+/// Convert WGS84 geographic coordinates (lat/lon in degrees) to Web Mercator
+/// projected coordinates (x/y in meters).
+///
+/// Uses the standard Mercator projection formulas with the WGS84 ellipsoid.
+/// Latitudes beyond ±85.06 degrees are rejected (the projection diverges).
+fn wgs84_to_web_mercator(lat: f64, lon: f64) -> Result<(f64, f64), String> {
+    let max_lat = 85.06;
+    if lat.abs() > max_lat {
+        return Err(format!(
+            "Latitude {} exceeds Web Mercator limit of ±{} degrees",
+            lat, max_lat
+        ));
+    }
+
+    let a = 6378137.0;
+    let lat_rad = lat.to_radians();
+    let lon_rad = lon.to_radians();
+
+    let x = a * lon_rad;
+    let y = a * (std::f64::consts::PI / 4.0 + lat_rad / 2.0).tan().ln();
+
+    Ok((x, y))
+}
+
+/// Convert Web Mercator projected coordinates (x/y in meters) to WGS84
+/// geographic coordinates (lat/lon in degrees).
+///
+/// Uses the inverse Mercator projection formulas with the WGS84 ellipsoid.
+fn web_mercator_to_wgs84(x: f64, y: f64) -> Result<(f64, f64), String> {
+    let a = 6378137.0;
+    let lon_rad = x / a;
+    let lat_rad = 2.0 * (y / a).exp().atan() - std::f64::consts::PI / 2.0;
+
+    let lat = lat_rad.to_degrees();
+    let lon = lon_rad.to_degrees();
+
+    Ok((lat, lon))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1375,5 +1457,84 @@ mod tests {
         let transform = test_transform(TransformType::Affine, parameters);
         let report = compute_gcp_residuals(&transform, &observations).unwrap();
         assert!(report.max < 1e-9, "max residual {}", report.max);
+    }
+
+    fn wgs84_crs() -> CoordinateReferenceSystem {
+        CoordinateReferenceSystem {
+            epsg_code: Some(4326),
+            name: "WGS 84".to_string(),
+            crs_type: CrsType::Geographic,
+            wkt: None,
+            proj_string: None,
+        }
+    }
+
+    fn web_mercator_crs() -> CoordinateReferenceSystem {
+        CoordinateReferenceSystem {
+            epsg_code: Some(3857),
+            name: "WGS 84 / Pseudo-Mercator".to_string(),
+            crs_type: CrsType::Projected,
+            wkt: None,
+            proj_string: Some("+proj=merc +a=6378137 +b=6378137 +lat_ts=0 +lon_0=0 +x_0=0 +y_0=0 +k=1 +units=m +nadgrids=@null +wktext +no_defs".to_string()),
+        }
+    }
+
+    #[test]
+    fn test_convert_crs_wgs84_to_web_mercator() {
+        // Known reference: lat 45°, lon 90° → x ≈ 10018754.17 m, y ≈ 5621521.49 m
+        let point = [45.0, 90.0, 100.0];
+        let result = convert_crs_point(point, &wgs84_crs(), &web_mercator_crs()).unwrap();
+        assert!((result[0] - 10018754.17).abs() < 0.1, "x = {}", result[0]);
+        assert!((result[1] - 5621521.49).abs() < 0.1, "y = {}", result[1]);
+        assert_eq!(result[2], 100.0, "altitude preserved");
+    }
+
+    #[test]
+    fn test_convert_crs_web_mercator_to_wgs84() {
+        // Known reference: x ≈ 10018754.17 m, y ≈ 5621521.49 m → lat 45°, lon 90°
+        let point = [10018754.17, 5621521.49, 100.0];
+        let result = convert_crs_point(point, &web_mercator_crs(), &wgs84_crs()).unwrap();
+        assert!((result[0] - 45.0).abs() < 1e-6, "lat = {}", result[0]);
+        assert!((result[1] - 90.0).abs() < 1e-6, "lon = {}", result[1]);
+        assert_eq!(result[2], 100.0, "altitude preserved");
+    }
+
+    #[test]
+    fn test_convert_crs_round_trip() {
+        let original = [37.7749, -122.4194, 50.0];
+        let forward = convert_crs_point(original, &wgs84_crs(), &web_mercator_crs()).unwrap();
+        let backward = convert_crs_point(forward, &web_mercator_crs(), &wgs84_crs()).unwrap();
+        assert!((backward[0] - original[0]).abs() < 1e-9);
+        assert!((backward[1] - original[1]).abs() < 1e-9);
+        assert_eq!(backward[2], original[2]);
+    }
+
+    #[test]
+    fn test_convert_crs_rejects_polar_latitude() {
+        let point = [89.0, 0.0, 0.0];
+        let err = convert_crs_point(point, &wgs84_crs(), &web_mercator_crs())
+            .expect_err("polar latitude should fail");
+        assert!(err.contains("85.06"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_convert_crs_rejects_unsupported_pair() {
+        let utm_crs = CoordinateReferenceSystem {
+            epsg_code: Some(32633),
+            name: "WGS 84 / UTM zone 33N".to_string(),
+            crs_type: CrsType::Projected,
+            wkt: None,
+            proj_string: Some("+proj=utm +zone=33 +datum=WGS84".to_string()),
+        };
+        let err = convert_crs_point([0.0, 0.0, 0.0], &wgs84_crs(), &utm_crs)
+            .expect_err("UTM conversion should fail");
+        assert!(err.contains("not supported"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_convert_crs_identity() {
+        let point = [1.0, 2.0, 3.0];
+        let result = convert_crs_point(point, &wgs84_crs(), &wgs84_crs()).unwrap();
+        assert_eq!(result, point);
     }
 }
