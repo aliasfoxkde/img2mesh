@@ -915,9 +915,23 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     return;
                 }
             };
-            let hashes = asset_list.get();
+            let mut hashes = asset_list.get();
             if hashes.is_empty() {
-                set_asset_status.set("No assets listed yet — use List assets first".into());
+                // Verify is self-sufficient: list the project's assets first
+                // instead of requiring a separate List assets click.
+                match asset_storage::list_assets(&project_id).await {
+                    Ok(listed) => {
+                        set_asset_list.set(listed.clone());
+                        hashes = listed;
+                    }
+                    Err(e) => {
+                        set_asset_status.set(format!("List failed: {e}"));
+                        return;
+                    }
+                }
+            }
+            if hashes.is_empty() {
+                set_asset_status.set("No assets stored for this project".into());
                 return;
             }
             let mut ok = 0;
@@ -1539,6 +1553,14 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         }
     });
 
+    // Populate the saved-project list on mount so reopening a project does
+    // not require a manual refresh first.
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Ok(projects) = persistence::list_projects().await {
+            set_saved_projects.set(projects);
+        }
+    });
+
     view! {
         <section class="studio-shell">
             <div class="studio-header">
@@ -1551,7 +1573,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <label class="field-label" for="project-name">"Project name"</label>
                     <input id="project-name" class="text-field" prop:value=move || project_name.get() on:input=move |event| set_project_name.set(event_target_value(&event)) />
                     <div class="sidebar-divider"></div>
-                    <div class="panel-heading"><span>"WORKFLOW"</span><span class="count-label">"01 / 04"</span></div>
+                    <div class="panel-heading"><span>"WORKFLOW"</span><span class="count-label">{move || {
+                        let step = match workspace_tab.get().as_str() {
+                            "capture" => "01",
+                            "reconstruct" => "02",
+                            "relief" => "03",
+                            "viewer" => "04",
+                            _ => "01",
+                        };
+                        format!("{step} / 04")
+                    }}</span></div>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "capture" on:click=move |_| set_workspace_tab.set("capture".into())><span class="workflow-index">"01"</span><span><b>"Capture images"</b><small>"Add photos and video frames"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "reconstruct" on:click=move |_| set_workspace_tab.set("reconstruct".into())><span class="workflow-index">"02"</span><span><b>"Reconstruction"</b><small>"SfM, MVS and Image-to-3D"</small></span></button>
                     <button class="workflow-item" class:workflow-active=move || workspace_tab.get() == "relief" on:click=move |_| set_workspace_tab.set("relief".into())><span class="workflow-index">"03"</span><span><b>"Deterministic relief"</b><small>"Binary mask to OBJ mesh"</small></span></button>

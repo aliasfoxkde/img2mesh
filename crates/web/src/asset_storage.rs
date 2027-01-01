@@ -9,6 +9,23 @@ use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
+/// Classify a JS rejection value into an `AssetStorageError`.
+///
+/// OPFS write failures surface as `DOMException`s; a `QuotaExceededError`
+/// name means the origin storage limit was reached, which callers should
+/// report distinctly from generic file-system failures.
+fn classify_js_error(value: JsValue) -> AssetStorageError {
+    let name = Reflect::get(&value, &JsValue::from_str("name"))
+        .ok()
+        .and_then(|n| n.as_string());
+    match name.as_deref() {
+        Some("QuotaExceededError") | Some("NotSupportedError") => {
+            AssetStorageError::QuotaExceeded(format!("{value:?}"))
+        }
+        _ => AssetStorageError::FileSystem(format!("{value:?}")),
+    }
+}
+
 /// Write bytes to an OPFS file handle.
 ///
 /// Prefers the synchronous `createSyncAccessHandle` path (Chrome) and falls
@@ -59,9 +76,7 @@ async fn write_file_bytes(file_handle: &JsValue, bytes: &[u8]) -> Result<(), Ass
         .call0(file_handle)
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
         .into();
-    let writable = JsFuture::from(promise)
-        .await
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let writable = JsFuture::from(promise).await.map_err(classify_js_error)?;
     let write = Reflect::get(&writable, &JsValue::from_str("write"))
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
     let write_fn: Function = write
@@ -72,9 +87,7 @@ async fn write_file_bytes(file_handle: &JsValue, bytes: &[u8]) -> Result<(), Ass
         .call1(&writable, &uint8)
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
         .into();
-    JsFuture::from(promise)
-        .await
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    JsFuture::from(promise).await.map_err(classify_js_error)?;
     let close = Reflect::get(&writable, &JsValue::from_str("close"))
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
     let close_fn: Function = close
@@ -167,6 +180,8 @@ pub enum AssetStorageError {
     OpfsUnavailable(String),
     /// File system operation failed.
     FileSystem(String),
+    /// The origin storage quota was exceeded.
+    QuotaExceeded(String),
 }
 
 impl std::fmt::Display for AssetStorageError {
@@ -174,6 +189,7 @@ impl std::fmt::Display for AssetStorageError {
         match self {
             Self::OpfsUnavailable(e) => write!(f, "OPFS unavailable: {e}"),
             Self::FileSystem(e) => write!(f, "File system error: {e}"),
+            Self::QuotaExceeded(e) => write!(f, "Storage quota exceeded: {e}"),
         }
     }
 }
@@ -267,9 +283,7 @@ pub async fn write_asset(project_id: &str, bytes: &[u8]) -> Result<String, Asset
         .call2(&project_dir, &JsValue::from_str(&hash), &options)
         .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?
         .into();
-    let file_handle = JsFuture::from(promise)
-        .await
-        .map_err(|e| AssetStorageError::FileSystem(format!("{e:?}")))?;
+    let file_handle = JsFuture::from(promise).await.map_err(classify_js_error)?;
     write_file_bytes(&file_handle, bytes).await?;
     Ok(hash)
 }
