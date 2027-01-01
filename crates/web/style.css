@@ -30,3 +30,8 @@
 @media(max-width:760px){
 .studio-layout.panels-open .studio-sidebar{display:block;border-right:0;border-bottom:1px solid #29374c}
 }
+.reconstruction-results{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin-top:16px}
+.result-card{background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);padding:14px 16px;display:flex;flex-direction:column;gap:8px}
+.result-card h3{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
+.result-card .button{align-self:flex-start}
+.recon-status{margin-top:12px;padding:10px 14px;border-radius:10px;background:var(--panel-2);border:1px solid var(--line);color:var(--soft);font-size:13px}

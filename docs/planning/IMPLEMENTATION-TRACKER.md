@@ -14,7 +14,7 @@ Last updated: 2027-01-01
 
 | Area | Status | Evidence / next step |
 |---|---|---|
-| Reconstruction pipeline | Implemented | Contract types, capture QA, SfM, dense reconstruction, mesh generation modules; Studio UI integration |
+| Reconstruction pipeline | Implemented | Contract types, capture QA, SfM, dense reconstruction, mesh generation modules; Studio UI integration with PLY/OBJ artifact export downloads |
 | Product definition and requirements | Drafted | Product brief, requirements, user journeys and UX spec |
 | Architecture and ADRs | Drafted | Rust core/CSR boundary, three output types, AI inference, deployment and coordinate policies |
 | Lux3D research | Documented | `docs/research/LUX3D-TECHNICAL-REVIEW.md`; model contracts, canonical weights, quantization and parity lessons |

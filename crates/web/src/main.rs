@@ -26,6 +26,32 @@ struct ReliefDownload {
     triangles: usize,
 }
 
+/// Trigger a browser download of `bytes` as `file_name` via a temporary
+/// object URL. Returns an error message suitable for a status line.
+fn download_bytes(file_name: &str, bytes: &[u8]) -> Result<(), String> {
+    let uint8 = js_sys::Uint8Array::from(bytes);
+    let parts = Array::new();
+    parts.push(&uint8);
+    let blob = Blob::new_with_u8_array_sequence(parts.as_ref())
+        .map_err(|e| format!("Could not create the download Blob: {e:?}"))?;
+    let url = Url::create_object_url_with_blob(&blob)
+        .map_err(|e| format!("Could not create the download URL: {e:?}"))?;
+    let document = web_sys::window()
+        .and_then(|w| w.document())
+        .ok_or_else(|| "No document available for download".to_string())?;
+    let anchor = document
+        .create_element("a")
+        .map_err(|e| format!("Could not create the download anchor: {e:?}"))?;
+    let anchor = JsCast::dyn_into::<web_sys::HtmlAnchorElement>(anchor)
+        .map_err(|_| "Download anchor is not an HTML anchor".to_string())?;
+    anchor.set_href(&url);
+    anchor.set_download(file_name);
+    anchor.click();
+    // The object URL stays alive until page unload; revoking synchronously
+    // can cancel the download in some engines.
+    Ok(())
+}
+
 /// Human-readable byte size for resource indicators (B/KB/MB/GB).
 fn format_bytes(bytes: u64) -> String {
     const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
@@ -389,6 +415,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         signal(None::<img2mesh_core::reconstruction::DensePointCloud>);
     let (reconstruction_mesh, set_reconstruction_mesh) =
         signal(None::<img2mesh_core::reconstruction::MeshGenerationResult>);
+    // Status line for reconstruction artifact exports (OBJ/PLY downloads).
+    let (export_status, set_export_status) = signal(None::<String>);
     let (current_project_id, set_current_project_id) = signal(None::<String>);
     let (decoded_names, set_decoded_names) = signal(Vec::<String>::new());
     let (reconstruction_running, set_reconstruction_running) = signal(false);
@@ -1014,6 +1042,43 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     let on_cancel_reconstruction = move |_| {
         CANCEL_FLAG.with(|f| f.set(true));
         set_reconstruction_status.set("Cancelling reconstruction…".to_string());
+    };
+    let on_export_mesh = move |_| {
+        let Some(mesh) = reconstruction_mesh.get() else {
+            set_export_status.set(Some("No reconstructed mesh to export yet".to_string()));
+            return;
+        };
+        let obj = img2mesh_core::artifact_io::export_mesh_obj(&mesh);
+        let file_name = format!(
+            "{}-mesh.obj",
+            sanitize_file_name(Some(&project_name.get())).unwrap_or_else(|| "img2mesh".into())
+        );
+        match download_bytes(&file_name, obj.as_bytes()) {
+            Ok(()) => set_export_status.set(Some(format!(
+                "Exported {} vertices / {} triangles as {file_name}",
+                mesh.vertices.len(),
+                mesh.triangles.len()
+            ))),
+            Err(e) => set_export_status.set(Some(format!("Mesh export failed: {e}"))),
+        }
+    };
+    let on_export_point_cloud = move |_| {
+        let Some(cloud) = reconstruction_point_cloud.get() else {
+            set_export_status.set(Some("No dense point cloud to export yet".to_string()));
+            return;
+        };
+        let ply = img2mesh_core::artifact_io::export_point_cloud_ply(&cloud);
+        let file_name = format!(
+            "{}-cloud.ply",
+            sanitize_file_name(Some(&project_name.get())).unwrap_or_else(|| "img2mesh".into())
+        );
+        match download_bytes(&file_name, &ply) {
+            Ok(()) => set_export_status.set(Some(format!(
+                "Exported {} points as {file_name}",
+                cloud.positions.len()
+            ))),
+            Err(e) => set_export_status.set(Some(format!("Point cloud export failed: {e}"))),
+        }
     };
     let on_reset_camera = move |_| {
         VIEWER_HANDLE.with(|h| {
@@ -1772,6 +1837,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                     <div class="result-card">
                                         <h3>"Dense Cloud"</h3>
                                         <div>{move || format!("{} points", reconstruction_point_cloud.get().map(|c| c.positions.len()).unwrap_or(0))}</div>
+                                        <button class="button button-secondary" on:click=on_export_point_cloud>"Download PLY"</button>
                                     </div>
                                     <div class="result-card">
                                         <h3>"Mesh"</h3>
@@ -1779,8 +1845,12 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                             reconstruction_mesh.get().map(|m| m.vertices.len()).unwrap_or(0),
                                             reconstruction_mesh.get().map(|m| m.triangles.len()).unwrap_or(0)
                                         )}</div>
+                                        <button class="button button-secondary" on:click=on_export_mesh>"Download OBJ"</button>
                                     </div>
                                 </div>
+                                {move || export_status.get().map(|status| view! {
+                                    <div class="recon-status" aria-live="polite">{status}</div>
+                                })}
                             </div>
                         }.into_any()
                     } else {
