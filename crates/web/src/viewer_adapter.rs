@@ -968,6 +968,34 @@ impl ThreeJsViewer {
         orbit.apply_to_camera(&self.camera);
     }
 
+    /// Re-sync the drawing buffer and camera aspect to the canvas's current
+    /// client size. No-op while the canvas is hidden (zero client size).
+    pub fn sync_size(&mut self) {
+        let width = self.canvas.client_width();
+        let height = self.canvas.client_height();
+        if width == 0 || height == 0 {
+            return;
+        }
+        let _ = Self::call_method_void(
+            &self.renderer,
+            "setSize",
+            &[
+                JsValue::from_f64(width as f64),
+                JsValue::from_f64(height as f64),
+            ],
+        );
+        let _ = Reflect::set(
+            &self.camera,
+            &JsValue::from_str("aspect"),
+            &JsValue::from_f64(width as f64 / height as f64),
+        );
+        if let Ok(update) = Reflect::get(&self.camera, &JsValue::from_str("updateProjectionMatrix"))
+            && let Ok(update_fn) = update.dyn_into::<Function>()
+        {
+            let _ = update_fn.apply(&self.camera, &Array::new());
+        }
+    }
+
     // ---------------------------------------------------------------------
     // Render loop
     // ---------------------------------------------------------------------

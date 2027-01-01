@@ -385,7 +385,11 @@ fn parse_ply_binary_le(
             "PLY vertex properties have no width".to_string(),
         ));
     }
-    if body.len() < stride * count {
+    // checked_mul: a hostile header can declare a huge vertex count.
+    let required = stride
+        .checked_mul(count)
+        .ok_or(ArtifactIoError::UnexpectedEof)?;
+    if body.len() < required {
         return Err(ArtifactIoError::UnexpectedEof);
     }
     let mut positions = Vec::with_capacity(count);
@@ -597,7 +601,11 @@ fn parse_stl(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
     // Binary STL: 80-byte header, uint32 triangle count, 50 bytes per triangle.
     if data.len() >= 84 {
         let count = u32::from_le_bytes(data[80..84].try_into().unwrap()) as usize;
-        if data.len() == 84 + count * 50 {
+        // checked_mul: arbitrary bytes at offset 80 can decode to a huge count.
+        if count
+            .checked_mul(50)
+            .is_some_and(|bytes| data.len() == 84 + bytes)
+        {
             let mut vertices = Vec::with_capacity(count * 3);
             let mut normals = Vec::with_capacity(count * 3);
             let mut triangles = Vec::with_capacity(count);
@@ -1029,7 +1037,7 @@ fn extract_accessor_data(
         ArtifactIoError::Malformed("GLB missing BIN chunk for buffer data".to_string())
     })?;
 
-    let mut result = Vec::with_capacity(count * components_per_element);
+    let mut result = Vec::with_capacity(count.saturating_mul(components_per_element));
     let element_size = match component_type {
         5120 => 1, // BYTE
         5121 => 1, // UNSIGNED_BYTE
@@ -1044,10 +1052,20 @@ fn extract_accessor_data(
         }
     };
 
+    // stride is bounded (element_size <= 4, components_per_element <= 4).
+    let stride = element_size * components_per_element;
     for i in 0..count {
-        let base_offset =
-            view_byte_offset + byte_offset + i * element_size * components_per_element;
-        if base_offset + element_size * components_per_element > bin_data.len() {
+        // checked arithmetic: a hostile accessor count must not overflow.
+        let Some(base_offset) = view_byte_offset
+            .checked_add(byte_offset)
+            .and_then(|v| v.checked_add(i.checked_mul(stride)?))
+        else {
+            return Err(ArtifactIoError::UnexpectedEof);
+        };
+        if base_offset
+            .checked_add(stride)
+            .is_none_or(|end| end > bin_data.len())
+        {
             return Err(ArtifactIoError::UnexpectedEof);
         }
 
@@ -1110,7 +1128,13 @@ pub fn detect_mesh_format(data: &[u8]) -> Option<MeshFormat> {
     }
     if data.len() >= 84 {
         let count = u32::from_le_bytes(data[80..84].try_into().ok()?) as usize;
-        if data.len() == 84 + count * 50 && count > 0 {
+        // checked_mul: arbitrary file bytes at offset 80 can decode to a huge
+        // count; the multiplication must not overflow (debug builds panic).
+        if count > 0
+            && count
+                .checked_mul(50)
+                .is_some_and(|bytes| data.len() == 84 + bytes)
+        {
             return Some(MeshFormat::Stl);
         }
     }
@@ -1356,6 +1380,32 @@ mod tests {
     fn glb_detects_magic() {
         let glb = build_test_glb();
         assert_eq!(detect_mesh_format(&glb), Some(MeshFormat::Glb));
+    }
+
+    #[test]
+    fn detect_mesh_format_does_not_overflow_on_ascii_ply() {
+        // Regression: an ASCII PLY whose bytes at offset 80..84 decode to a
+        // huge u32 must not panic on `count * 50` in debug builds.
+        let mut ply = b"ply\nformat ascii 1.0\nelement vertex 25\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n".to_vec();
+        // Pad so the file is >= 84 bytes and offset 80..84 holds large bytes.
+        while ply.len() < 84 {
+            ply.push(b'x');
+        }
+        ply[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        // Must not panic; result is irrelevant (None or Obj is fine).
+        let _ = detect_mesh_format(&ply);
+    }
+
+    #[test]
+    fn parse_stl_does_not_overflow_on_huge_count() {
+        // Regression: a binary-STL-shaped header with a huge triangle count
+        // must return an error, not panic on `count * 50`.
+        let mut data = vec![0u8; 84];
+        data[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(matches!(
+            parse_mesh(&data, MeshFormat::Stl),
+            Err(ArtifactIoError::Malformed(_)) | Err(ArtifactIoError::UnexpectedEof)
+        ));
     }
 
     #[test]

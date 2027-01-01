@@ -181,7 +181,7 @@ pub fn validate_splat_cloud(cloud: &GaussianSplatCloud) -> GaussianSplatValidati
 /// - `f_dc_0..2` or `red`/`green`/`blue` (linear RGB color; defaults to gray)
 /// - `opacity` (pre-sigmoid logit, activated with a sigmoid; defaults to 1.0)
 /// - `rot_0..3` (quaternion w, x, y, z; defaults to identity)
-/// - `scale_0..2` (defaults to 1.0)
+/// - `scale_0..2` (log-scale, activated with exp; defaults to 1.0)
 ///
 /// ASCII PLY is supported. Binary PLY returns an explicit unsupported error.
 pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
@@ -283,8 +283,10 @@ pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
             _ => [1.0, 0.0, 0.0, 0.0],
         };
 
+        // 3DGS PLY files store log-scale (scale_0/1/2); activate like opacity.
+        // The .splat binary format stores linear scale and is not exponentiated.
         let scale = match (get("scale_0"), get("scale_1"), get("scale_2")) {
-            (Some(a), Some(b), Some(c)) => [a, b, c],
+            (Some(a), Some(b), Some(c)) => [a.exp(), b.exp(), c.exp()],
             _ => [1.0, 1.0, 1.0],
         };
 

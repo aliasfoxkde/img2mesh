@@ -644,6 +644,37 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    let on_view_relief_in_viewer = move |_| {
+        VIEWER_HANDLE.with(|h| {
+            if let Some(viewer) = h.borrow_mut().as_mut() {
+                if let Some(mesh) = relief_mesh.get() {
+                    let obj = mesh.to_obj();
+                    let handle = img2mesh_core::viewer::ViewerAssetHandle {
+                        asset_id: "relief-mesh".to_string(),
+                        kind: img2mesh_core::viewer::ViewerAssetKind::Mesh,
+                        source: obj,
+                        display_name: Some("Relief Mesh".to_string()),
+                    };
+                    match viewer.load_mesh(&handle) {
+                        Ok(()) => {
+                            viewer.frame_asset();
+                            set_viewer_status
+                                .set("Relief mesh loaded into the 3D viewer.".to_string());
+                            set_workspace_tab.set("viewer".to_string());
+                        }
+                        Err(error) => {
+                            set_viewer_status.set(format!("Failed to load relief mesh: {error}"));
+                        }
+                    }
+                } else {
+                    set_viewer_status.set("Generate a relief mesh first.".to_string());
+                }
+            } else {
+                set_viewer_status
+                    .set("Viewer not initialized. Open the 3D Viewer tab first.".to_string());
+            }
+        });
+    };
     let on_save_project = move |_| {
         wasm_bindgen_futures::spawn_local(async move {
             let name = project_name.get();
@@ -950,6 +981,18 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             }
         });
     };
+    // The viewer panel stays mounted (hidden via CSS) so the canvas element
+    // the renderer is bound to survives tab switches. Re-sync the drawing
+    // buffer whenever the panel becomes visible again.
+    Effect::new(move |_| {
+        if workspace_tab.get() == "viewer" {
+            VIEWER_HANDLE.with(|h| {
+                if let Some(viewer) = h.borrow_mut().as_mut() {
+                    viewer.sync_size();
+                }
+            });
+        }
+    });
 
     // Run full reconstruction pipeline
     let on_run_reconstruction = move |_| {
@@ -1604,47 +1647,6 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 </div>
                             </div>
                         }.into_any()
-                    } else if workspace_tab.get() == "viewer" {
-                        view! {
-                            <div class="viewer-area">
-                                <div class="viewer-intro">
-                                    <div class="eyebrow">"THREE.JS / WEBGL2"</div>
-                                    <h2>"3D Viewer"</h2>
-                                    <p>"Inspect meshes, point clouds and Gaussian splats with a production Three.js renderer. Load assets from the relief tool or import existing 3D files."</p>
-                                </div>
-                                <div class="viewer-controls">
-                                    <button class="button button-secondary" on:click=on_viewer_tab_selected>"Initialize viewer"</button>
-                                    <button class="button button-secondary" on:click=on_load_relief_to_viewer>"Load relief mesh"</button>
-                                    <button class="button button-secondary" on:click=on_load_reconstruction_to_viewer>"Load reconstruction"</button>
-                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("tetrahedron.glb")>"Fixture: GLB mesh"</button>
-                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("point-grid.ply")>"Fixture: PLY cloud"</button>
-                                    <button class="button button-secondary" on:click=move |_| on_load_fixture("splat-cluster.ply")>"Fixture: splat PLY"</button>
-                                    <button class="button button-secondary" on:click=on_reset_camera>"Reset camera"</button>
-                                    <button class="button button-secondary" on:click=on_frame_asset>"Frame asset"</button>
-                                </div>
-                                <div class="viewer-canvas-container">
-                                    <canvas id="viewer-canvas" width="960" height="640" aria-label="3D viewer canvas"></canvas>
-                                </div>
-                                <div class="viewer-status" aria-live="polite">
-                                    <span>{move || viewer_status.get()}</span>
-                                </div>
-                                <div class="viewer-settings">
-                                    <div class="viewer-setting-group">
-                                        <label class="field-label" for="viewer-bg-color">"Background"</label>
-                                        <input id="viewer-bg-color" type="color" value="#1a1a1a" />
-                                    </div>
-                                    <div class="viewer-setting-group">
-                                        <label class="field-label" for="viewer-show-grid">"Show grid"</label>
-                                        <input id="viewer-show-grid" type="checkbox" checked />
-                                    </div>
-                                    <div class="viewer-setting-group">
-                                        <label class="field-label" for="viewer-show-axes">"Show axes"</label>
-                                        <input id="viewer-show-axes" type="checkbox" checked />
-                                    </div>
-                                    <button class="button button-secondary" on:click=on_update_viewer_settings>"Apply settings"</button>
-                                </div>
-                            </div>
-                        }.into_any()
                     } else {
                         view! {
                             <div class="relief-area">
@@ -1666,6 +1668,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 <div class="relief-controls">
                                     <div><label class="field-label" for="relief-depth">"Extrusion depth"</label><input id="relief-depth" class="text-field" type="number" min="0.001" step="0.01" prop:value=move || relief_depth.get() on:input=move |event| set_relief_depth.set(event_target_value(&event)) /></div>
                                     <button class="button button-primary" on:click=on_generate_relief>"Generate OBJ locally"</button>
+                                    <button class="button button-secondary" on:click=on_view_relief_in_viewer>"View in 3D viewer"</button>
                                 </div>
                                 <div class="relief-preview-panel">
                                     <div class="relief-preview-heading"><strong>"Mesh preview"</strong><span>"PROJECTED / LOCAL"</span></div>
@@ -1690,6 +1693,44 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                             </div>
                         }.into_any()
                     }}
+                    <div class="viewer-area" class:hidden=move || workspace_tab.get() != "viewer">
+                        <div class="viewer-intro">
+                            <div class="eyebrow">"THREE.JS / WEBGL2"</div>
+                            <h2>"3D Viewer"</h2>
+                            <p>"Inspect meshes, point clouds and Gaussian splats with a production Three.js renderer. Load assets from the relief tool or import existing 3D files."</p>
+                        </div>
+                        <div class="viewer-controls">
+                            <button class="button button-secondary" on:click=on_viewer_tab_selected>"Initialize viewer"</button>
+                            <button class="button button-secondary" on:click=on_load_relief_to_viewer>"Load relief mesh"</button>
+                            <button class="button button-secondary" on:click=on_load_reconstruction_to_viewer>"Load reconstruction"</button>
+                            <button class="button button-secondary" on:click=move |_| on_load_fixture("tetrahedron.glb")>"Fixture: GLB mesh"</button>
+                            <button class="button button-secondary" on:click=move |_| on_load_fixture("point-grid.ply")>"Fixture: PLY cloud"</button>
+                            <button class="button button-secondary" on:click=move |_| on_load_fixture("splat-cluster.ply")>"Fixture: splat PLY"</button>
+                            <button class="button button-secondary" on:click=on_reset_camera>"Reset camera"</button>
+                            <button class="button button-secondary" on:click=on_frame_asset>"Frame asset"</button>
+                        </div>
+                        <div class="viewer-canvas-container">
+                            <canvas id="viewer-canvas" width="960" height="640" aria-label="3D viewer canvas"></canvas>
+                        </div>
+                        <div class="viewer-status" aria-live="polite">
+                            <span>{move || viewer_status.get()}</span>
+                        </div>
+                        <div class="viewer-settings">
+                            <div class="viewer-setting-group">
+                                <label class="field-label" for="viewer-bg-color">"Background"</label>
+                                <input id="viewer-bg-color" type="color" value="#1a1a1a" />
+                            </div>
+                            <div class="viewer-setting-group">
+                                <label class="field-label" for="viewer-show-grid">"Show grid"</label>
+                                <input id="viewer-show-grid" type="checkbox" checked />
+                            </div>
+                            <div class="viewer-setting-group">
+                                <label class="field-label" for="viewer-show-axes">"Show axes"</label>
+                                <input id="viewer-show-axes" type="checkbox" checked />
+                            </div>
+                            <button class="button button-secondary" on:click=on_update_viewer_settings>"Apply settings"</button>
+                        </div>
+                    </div>
                 </section>
 
                 <aside class="inspector-sidebar">
