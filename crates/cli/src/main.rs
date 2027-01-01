@@ -14,7 +14,8 @@ use img2mesh_core::{
     gaussian_splat::{parse_splat_data, validate_splat_cloud},
     geospatial::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
-        compute_gcp_residuals, fit_transform_parameters, transform_point_cloud, validate_crs,
+        compute_gcp_residuals, fit_transform_parameters, fit_transform_parameters_weighted,
+        transform_point_cloud, validate_crs,
     },
     jobs::{JobQueue, JobState, execute_job},
     mesh_generation::generate_mesh,
@@ -229,14 +230,19 @@ enum Command {
     },
     /// Fit georeferencing transform parameters from ground-control observations.
     #[command(after_help = "Examples:\n  \
-            img2mesh fit-transform --gcps gcps.json --type affine --output fitted_transform.json")]
+            img2mesh fit-transform --gcps gcps.json --type affine --output fitted_transform.json\n  \
+            img2mesh fit-transform --gcps gcps.json --type helmert --weighted --output fitted.json")]
     FitTransform {
-        /// GCP observations JSON: array of {gcp_id, source_position, target_position}.
+        /// GCP observations JSON: array of {gcp_id, source_position, target_position, accuracy_m?}.
         #[arg(long)]
         gcps: PathBuf,
         /// Transform type to fit: affine or helmert.
         #[arg(long, default_value = "affine")]
         r#type: String,
+        /// Weight observations by declared accuracy_m (inverse variance); RTK/PPK
+        /// fixes dominate the fit over less accurate manual GCPs.
+        #[arg(long)]
+        weighted: bool,
         /// Source CRS name.
         #[arg(long, default_value = "Source frame")]
         source_crs_name: String,
@@ -1031,6 +1037,7 @@ fn main() -> Result<()> {
         Command::FitTransform {
             gcps,
             r#type,
+            weighted,
             source_crs_name,
             source_epsg,
             target_crs_name,
@@ -1048,8 +1055,25 @@ fn main() -> Result<()> {
             let observations: Vec<GcpObservation> = serde_json::from_str(&gcp_contents)
                 .with_context(|| format!("invalid GCP observations JSON in {}", gcps.display()))?;
 
-            let parameters = fit_transform_parameters(&observations, transform_type)
-                .map_err(|error| anyhow::anyhow!("transform fitting failed: {error}"))?;
+            let parameters = if weighted {
+                fit_transform_parameters_weighted(&observations, transform_type).map_err(
+                    |error| anyhow::anyhow!("weighted transform fitting failed: {error}"),
+                )?
+            } else {
+                fit_transform_parameters(&observations, transform_type)
+                    .map_err(|error| anyhow::anyhow!("transform fitting failed: {error}"))?
+            };
+            if weighted {
+                let weighted_count = observations
+                    .iter()
+                    .filter(|observation| observation.accuracy_m.is_some())
+                    .count();
+                println!(
+                    "Weighted fit over {} observations ({} with declared accuracy)",
+                    observations.len(),
+                    weighted_count
+                );
+            }
 
             let source_crs = CoordinateReferenceSystem {
                 epsg_code: source_epsg,

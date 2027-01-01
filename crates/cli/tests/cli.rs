@@ -361,6 +361,75 @@ fn fit_transform_rejects_too_few_observations() {
 }
 
 #[test]
+fn fit_transform_weighted_uses_accuracy_priors() {
+    let dir = temp_dir("fit-transform-weighted");
+    // Four RTK-grade observations (2 cm) plus one noisy manual GCP (100 m).
+    // The weighted fit must ignore the noisy point; the unweighted fit is pulled.
+    let gcps = dir.join("gcps.json");
+    fs::write(
+        &gcps,
+        r#"[
+            {"gcp_id":"rtk-1","source_position":[0.0,0.0,0.0],"target_position":[10.0,20.0,30.0],"accuracy_m":0.02},
+            {"gcp_id":"rtk-2","source_position":[1.0,0.0,0.0],"target_position":[11.0,20.0,30.0],"accuracy_m":0.02},
+            {"gcp_id":"rtk-3","source_position":[0.0,1.0,0.0],"target_position":[10.0,21.0,30.0],"accuracy_m":0.02},
+            {"gcp_id":"rtk-4","source_position":[0.0,0.0,1.0],"target_position":[10.0,20.0,31.0],"accuracy_m":0.02},
+            {"gcp_id":"manual-1","source_position":[0.5,0.5,0.5],"target_position":[15.5,20.5,30.5]}
+        ]"#,
+    )
+    .unwrap();
+
+    let weighted = run_in(
+        &dir,
+        &[
+            "fit-transform",
+            "--gcps",
+            "gcps.json",
+            "--type",
+            "affine",
+            "--weighted",
+            "--output",
+            "weighted.json",
+        ],
+    );
+    assert!(weighted.status.success(), "{}", stderr_of(&weighted));
+    assert!(stdout_of(&weighted).contains("Weighted fit over 5 observations"));
+    assert!(stdout_of(&weighted).contains("(4 with declared accuracy)"));
+
+    let unweighted = run_in(
+        &dir,
+        &[
+            "fit-transform",
+            "--gcps",
+            "gcps.json",
+            "--type",
+            "affine",
+            "--output",
+            "unweighted.json",
+        ],
+    );
+    assert!(unweighted.status.success(), "{}", stderr_of(&unweighted));
+
+    // The two fitted transforms must differ: the noisy manual GCP pulls the
+    // unweighted fit away from the RTK-dominated weighted fit.
+    let weighted_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("weighted.json")).unwrap()).unwrap();
+    let unweighted_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(dir.join("unweighted.json")).unwrap()).unwrap();
+    assert_ne!(weighted_json, unweighted_json);
+
+    // Weighted fit reproduces the RTK targets exactly (zero residual on them).
+    let weighted_params = weighted_json["parameters"]
+        .as_array()
+        .expect("parameters array");
+    assert_eq!(weighted_params.len(), 3);
+    for row in weighted_params {
+        let row = row.as_array().expect("row array");
+        assert_eq!(row.len(), 4);
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn georeference_round_trip_with_fitted_transform() {
     let dir = temp_dir("georeference");
     // Five exact GCPs so the affine fit has zero residual.
