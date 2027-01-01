@@ -239,6 +239,81 @@ pub enum AltitudeReference {
     AboveTakeoff,
 }
 
+/// Validate a flight path and its waypoints.
+///
+/// Checks: non-empty flight ID and waypoint list, sequential waypoint indices
+/// starting at 0, latitude/longitude bounds, finite altitude, overlap
+/// percentages in [0, 100], positive GSD, non-empty camera model and
+/// waypoint timestamps, optional speed non-negative and heading in [0, 360).
+pub fn validate_flight_path(path: &FlightPath) -> Result<(), String> {
+    if path.flight_id.is_empty() {
+        return Err("Flight ID cannot be empty".to_string());
+    }
+    if path.camera_model.is_empty() {
+        return Err("Camera model cannot be empty".to_string());
+    }
+    if path.waypoints.is_empty() {
+        return Err("Flight path has no waypoints".to_string());
+    }
+    if !(0.0..=100.0).contains(&path.forward_overlap) {
+        return Err(format!(
+            "Forward overlap {} is outside [0, 100]",
+            path.forward_overlap
+        ));
+    }
+    if !(0.0..=100.0).contains(&path.side_overlap) {
+        return Err(format!(
+            "Side overlap {} is outside [0, 100]",
+            path.side_overlap
+        ));
+    }
+    if !path.gsd_cm.is_finite() || path.gsd_cm <= 0.0 {
+        return Err(format!("GSD {} cm/pixel must be positive", path.gsd_cm));
+    }
+
+    for (position, waypoint) in path.waypoints.iter().enumerate() {
+        let label = format!("waypoint {}", waypoint.index);
+        if waypoint.index as usize != position {
+            return Err(format!(
+                "Waypoint index {} is not sequential (expected {})",
+                waypoint.index, position
+            ));
+        }
+        if !(-90.0..=90.0).contains(&waypoint.latitude) {
+            return Err(format!(
+                "{label}: latitude {} is outside [-90, 90]",
+                waypoint.latitude
+            ));
+        }
+        if !(-180.0..=180.0).contains(&waypoint.longitude) {
+            return Err(format!(
+                "{label}: longitude {} is outside [-180, 180]",
+                waypoint.longitude
+            ));
+        }
+        if !waypoint.altitude.is_finite() {
+            return Err(format!("{label}: altitude is not finite"));
+        }
+        if waypoint.timestamp.is_empty() {
+            return Err(format!("{label}: timestamp is empty"));
+        }
+        if let Some(speed) = waypoint
+            .speed
+            .filter(|speed| !speed.is_finite() || *speed < 0.0)
+        {
+            return Err(format!("{label}: speed {speed} m/s is negative"));
+        }
+        if let Some(heading) = waypoint
+            .heading
+            .filter(|heading| !(0.0..360.0).contains(heading))
+        {
+            return Err(format!("{label}: heading {} is outside [0, 360)", heading));
+        }
+    }
+
+    Ok(())
+}
+
 /// Validate CRS definition.
 pub fn validate_crs(crs: &CoordinateReferenceSystem) -> Result<(), String> {
     if crs.name.is_empty() {
@@ -1536,5 +1611,122 @@ mod tests {
         let point = [1.0, 2.0, 3.0];
         let result = convert_crs_point(point, &wgs84_crs(), &wgs84_crs()).unwrap();
         assert_eq!(result, point);
+    }
+
+    fn test_flight_path() -> FlightPath {
+        FlightPath {
+            flight_id: "flight-1".to_string(),
+            camera_model: "Sony A7R IV".to_string(),
+            forward_overlap: 80.0,
+            side_overlap: 70.0,
+            gsd_cm: 2.5,
+            waypoints: vec![
+                FlightWaypoint {
+                    index: 0,
+                    latitude: 37.7749,
+                    longitude: -122.4194,
+                    altitude: 120.0,
+                    altitude_reference: AltitudeReference::Agl,
+                    speed: Some(5.0),
+                    heading: Some(90.0),
+                    timestamp: "2026-01-01T12:00:00Z".to_string(),
+                },
+                FlightWaypoint {
+                    index: 1,
+                    latitude: 37.7759,
+                    longitude: -122.4194,
+                    altitude: 120.0,
+                    altitude_reference: AltitudeReference::Agl,
+                    speed: Some(5.0),
+                    heading: Some(90.0),
+                    timestamp: "2026-01-01T12:00:10Z".to_string(),
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn test_validate_flight_path_accepts_valid() {
+        assert!(validate_flight_path(&test_flight_path()).is_ok());
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_empty_id() {
+        let mut path = test_flight_path();
+        path.flight_id = String::new();
+        let err = validate_flight_path(&path).expect_err("empty flight ID should fail");
+        assert!(err.contains("Flight ID"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_empty_waypoints() {
+        let mut path = test_flight_path();
+        path.waypoints.clear();
+        let err = validate_flight_path(&path).expect_err("no waypoints should fail");
+        assert!(err.contains("no waypoints"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_non_sequential_index() {
+        let mut path = test_flight_path();
+        path.waypoints[1].index = 5;
+        let err = validate_flight_path(&path).expect_err("non-sequential index should fail");
+        assert!(err.contains("sequential"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_bad_latitude() {
+        let mut path = test_flight_path();
+        path.waypoints[0].latitude = 91.0;
+        let err = validate_flight_path(&path).expect_err("latitude 91 should fail");
+        assert!(err.contains("latitude"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_bad_longitude() {
+        let mut path = test_flight_path();
+        path.waypoints[0].longitude = 181.0;
+        let err = validate_flight_path(&path).expect_err("longitude 181 should fail");
+        assert!(err.contains("longitude"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_bad_overlap() {
+        let mut path = test_flight_path();
+        path.forward_overlap = 101.0;
+        let err = validate_flight_path(&path).expect_err("overlap 101 should fail");
+        assert!(err.contains("overlap"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_bad_gsd() {
+        let mut path = test_flight_path();
+        path.gsd_cm = 0.0;
+        let err = validate_flight_path(&path).expect_err("GSD 0 should fail");
+        assert!(err.contains("GSD"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_bad_heading() {
+        let mut path = test_flight_path();
+        path.waypoints[0].heading = Some(360.0);
+        let err = validate_flight_path(&path).expect_err("heading 360 should fail");
+        assert!(err.contains("heading"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_negative_speed() {
+        let mut path = test_flight_path();
+        path.waypoints[0].speed = Some(-1.0);
+        let err = validate_flight_path(&path).expect_err("negative speed should fail");
+        assert!(err.contains("speed"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_validate_flight_path_rejects_empty_timestamp() {
+        let mut path = test_flight_path();
+        path.waypoints[0].timestamp = String::new();
+        let err = validate_flight_path(&path).expect_err("empty timestamp should fail");
+        assert!(err.contains("timestamp"), "unexpected error: {err}");
     }
 }
