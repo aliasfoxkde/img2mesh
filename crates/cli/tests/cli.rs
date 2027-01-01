@@ -422,7 +422,7 @@ fn decimate_welds_unwelded_cube_without_orphans() {
         }
     }
     assert!(
-        triangle_count <= 6 && triangle_count >= 4,
+        (4..=6).contains(&triangle_count),
         "expected 4..=6 triangles, got {triangle_count}"
     );
     assert_eq!(
