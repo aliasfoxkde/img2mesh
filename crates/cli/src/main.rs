@@ -210,6 +210,24 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Decimate a mesh to a target triangle count using quadric edge collapse.
+    #[command(after_help = "Examples:\n  \
+            img2mesh decimate --input mesh.obj --target 10000 --output decimated.obj\n  \
+            img2mesh decimate --input mesh.stl --target 5000 --ratio 0.5")]
+    Decimate {
+        /// Input mesh file (OBJ, STL or GLB).
+        #[arg(long)]
+        input: PathBuf,
+        /// Target triangle count (overrides --ratio if both are given).
+        #[arg(long)]
+        target: Option<usize>,
+        /// Target ratio (0.0–1.0) of the original triangle count.
+        #[arg(long, conflicts_with = "target")]
+        ratio: Option<f64>,
+        /// Output mesh path; extension selects the format (obj, stl or glb).
+        #[arg(long, default_value = "decimated.obj")]
+        output: PathBuf,
+    },
     /// Validate a CRS definition.
     #[command(after_help = "Examples:\n  \
             img2mesh validate-crs --name \"WGS 84\" --epsg 4326 --crs-type geographic")]
@@ -1042,6 +1060,65 @@ fn main() -> Result<()> {
                     validation.issues.len()
                 );
             }
+        }
+        Command::Decimate {
+            input,
+            target,
+            ratio,
+            output,
+        } => {
+            let data =
+                fs::read(&input).with_context(|| format!("could not read {}", input.display()))?;
+            let format = match input.extension().and_then(|e| e.to_str()) {
+                Some("stl") => img2mesh_core::artifact_io::MeshFormat::Stl,
+                Some("glb") => img2mesh_core::artifact_io::MeshFormat::Glb,
+                _ => img2mesh_core::artifact_io::MeshFormat::Obj,
+            };
+            let imported = img2mesh_core::artifact_io::parse_mesh(&data, format)
+                .map_err(|error| anyhow::anyhow!("mesh parse failed: {error}"))?;
+            let mesh = img2mesh_core::reconstruction::MeshGenerationResult {
+                vertices: imported.vertices.clone(),
+                triangles: imported.triangles.clone(),
+                normals: imported.normals,
+                uvs: imported.uvs,
+                method: img2mesh_core::reconstruction::SurfaceReconstructionMethod::AlphaShapes,
+                quality: img2mesh_core::reconstruction::MeshQualityMetrics {
+                    vertex_count: imported.vertices.len(),
+                    triangle_count: imported.triangles.len(),
+                    watertight: false,
+                    genus: 0,
+                    average_edge_length: 0.0,
+                    bounding_box: [0.0; 6],
+                },
+            };
+            let current = mesh.triangles.len();
+            let target_count = if let Some(t) = target {
+                t
+            } else if let Some(r) = ratio {
+                ((current as f64) * r).round() as usize
+            } else {
+                bail!("either --target or --ratio must be specified");
+            };
+            let decimated = img2mesh_core::decimation::decimate_mesh(&mesh, target_count)
+                .map_err(|error| anyhow::anyhow!("decimation failed: {error}"))?;
+            let out_format = match output.extension().and_then(|e| e.to_str()) {
+                Some("stl") => "stl",
+                Some("glb") => "glb",
+                _ => "obj",
+            };
+            let exported = match out_format {
+                "stl" => img2mesh_core::artifact_io::export_mesh_stl(&decimated),
+                "glb" => img2mesh_core::artifact_io::export_mesh_glb(&decimated),
+                _ => img2mesh_core::artifact_io::export_mesh_obj(&decimated).into_bytes(),
+            };
+            fs::write(&output, exported)
+                .with_context(|| format!("could not write {}", output.display()))?;
+            println!(
+                "Decimated {} triangles to {} triangles; wrote {}",
+                current,
+                decimated.triangles.len(),
+                output.display()
+            );
         }
         Command::ValidateCrs {
             name,

@@ -141,7 +141,55 @@ pub fn decimate_mesh(
 
     let mut vertices = mesh.vertices.clone();
     let mut triangles = mesh.triangles.clone();
-    let n = vertices.len();
+    let mut n = vertices.len();
+
+    // Weld coincident vertices so the mesh is topologically connected.
+    // Imported meshes (OBJ/STL/GLB) commonly store one vertex per triangle
+    // corner; quadric edge collapse requires shared vertices to be meaningful.
+    // This is a no-op for meshes that already share vertices.
+    {
+        let mut min = [f64::MAX; 3];
+        let mut max = [f64::MIN; 3];
+        for p in &vertices {
+            for k in 0..3 {
+                min[k] = min[k].min(p[k]);
+                max[k] = max[k].max(p[k]);
+            }
+        }
+        let diag =
+            ((max[0] - min[0]).powi(2) + (max[1] - min[1]).powi(2) + (max[2] - min[2]).powi(2))
+                .sqrt();
+        let eps = if diag > 0.0 { diag * 1e-6 } else { 1e-9 };
+        let mut weld_keys: std::collections::HashMap<(i64, i64, i64), usize> =
+            std::collections::HashMap::new();
+        let mut weld_map = vec![0usize; n];
+        let mut welded: Vec<[f64; 3]> = Vec::new();
+        for (i, p) in vertices.iter().enumerate() {
+            let key = (
+                ((p[0] - min[0]) / eps).round() as i64,
+                ((p[1] - min[1]) / eps).round() as i64,
+                ((p[2] - min[2]) / eps).round() as i64,
+            );
+            match weld_keys.entry(key) {
+                std::collections::hash_map::Entry::Occupied(e) => {
+                    weld_map[i] = *e.get();
+                }
+                std::collections::hash_map::Entry::Vacant(e) => {
+                    weld_map[i] = welded.len();
+                    welded.push(*p);
+                    e.insert(welded.len() - 1);
+                }
+            }
+        }
+        vertices = welded;
+        for tri in &mut triangles {
+            tri[0] = weld_map[tri[0] as usize] as u32;
+            tri[1] = weld_map[tri[1] as usize] as u32;
+            tri[2] = weld_map[tri[2] as usize] as u32;
+        }
+        triangles.retain(|tri| tri[0] != tri[1] && tri[1] != tri[2] && tri[0] != tri[2]);
+        n = vertices.len();
+    }
 
     // Build vertex-to-quadric mapping.
     let mut quadrics = vec![Quadric::zero(); n];
@@ -208,7 +256,21 @@ pub fn decimate_mesh(
     });
 
     // Collapse edges until target is reached.
-    let mut vertex_map = vec![usize::MAX; n]; // vertex_map[v] = new vertex index or usize::MAX if removed
+    // Union-find tracks which surviving vertex each original vertex merged into.
+    let mut parent: Vec<usize> = (0..n).collect();
+    let find = |x: usize, parent: &mut Vec<usize>| -> usize {
+        let mut root = x;
+        while parent[root] != root {
+            root = parent[root];
+        }
+        let mut cur = x;
+        while cur != root {
+            let next = parent[cur];
+            parent[cur] = root;
+            cur = next;
+        }
+        root
+    };
     let active_edges = edges;
     let mut edge_index = 0;
 
@@ -216,10 +278,10 @@ pub fn decimate_mesh(
         let edge = active_edges[edge_index].clone();
         edge_index += 1;
 
-        let v1 = vertex_map[edge.v1];
-        let v2 = vertex_map[edge.v2];
-        if v1 == usize::MAX || v2 == usize::MAX || v1 == v2 {
-            continue; // Already collapsed.
+        let v1 = find(edge.v1, &mut parent);
+        let v2 = find(edge.v2, &mut parent);
+        if v1 == v2 {
+            continue; // Already collapsed into the same vertex.
         }
 
         // Compute optimal position for the collapsed vertex.
@@ -237,34 +299,31 @@ pub fn decimate_mesh(
         };
         let new_pos = combined.optimal_point().unwrap_or(edge.position);
 
-        // Collapse: remove triangles containing v2, remap v2 to v1.
+        // Collapse: remap v2 to v1 in every triangle, then drop degenerate faces.
         let v1_u32 = v1 as u32;
         let v2_u32 = v2 as u32;
         let mut new_triangles = Vec::with_capacity(triangles.len());
         for tri in &triangles {
-            if tri[0] == v2_u32 || tri[1] == v2_u32 || tri[2] == v2_u32 {
-                continue; // Remove this triangle.
-            }
             let mut new_tri = *tri;
-            if new_tri[0] == v1_u32 {
+            if new_tri[0] == v2_u32 {
                 new_tri[0] = v1_u32;
             }
-            if new_tri[1] == v1_u32 {
+            if new_tri[1] == v2_u32 {
                 new_tri[1] = v1_u32;
             }
-            if new_tri[2] == v1_u32 {
+            if new_tri[2] == v2_u32 {
                 new_tri[2] = v1_u32;
+            }
+            if new_tri[0] == new_tri[1] || new_tri[1] == new_tri[2] || new_tri[0] == new_tri[2] {
+                continue; // Degenerate after remap.
             }
             new_triangles.push(new_tri);
         }
         triangles = new_triangles;
 
-        // Move v1 to the optimal position.
+        // Move v1 to the optimal position and merge v2 into v1.
         vertices[v1] = new_pos;
-        vertex_map[v2] = usize::MAX; // Mark v2 as removed.
-
-        // Update quadrics for neighbors of v1.
-        // (Simplified: we don't update neighbor quadrics in this implementation.)
+        parent[v2] = v1;
     }
 
     if triangles.len() > target_triangles {
@@ -274,13 +333,19 @@ pub fn decimate_mesh(
         });
     }
 
-    // Compact vertices: remove removed vertices and remap indices.
+    // Compact vertices: keep only vertices referenced by surviving triangles.
+    let mut referenced = vec![false; n];
+    for tri in &triangles {
+        referenced[tri[0] as usize] = true;
+        referenced[tri[1] as usize] = true;
+        referenced[tri[2] as usize] = true;
+    }
     let mut compact_map = vec![usize::MAX; n];
     let mut compact_vertices = Vec::new();
-    for (i, &v) in vertices.iter().enumerate() {
-        if vertex_map[i] != usize::MAX {
+    for i in 0..n {
+        if referenced[i] {
             compact_map[i] = compact_vertices.len();
-            compact_vertices.push(v);
+            compact_vertices.push(vertices[i]);
         }
     }
     let compact_triangles: Vec<[u32; 3]> = triangles
@@ -291,11 +356,6 @@ pub fn decimate_mesh(
                 compact_map[tri[1] as usize] as u32,
                 compact_map[tri[2] as usize] as u32,
             ]
-        })
-        .filter(|tri| {
-            tri[0] != usize::MAX as u32
-                && tri[1] != usize::MAX as u32
-                && tri[2] != usize::MAX as u32
         })
         .collect();
 

@@ -348,6 +348,93 @@ fn export_artifact_writes_glb_mesh() {
 }
 
 #[test]
+fn decimate_welds_unwelded_cube_without_orphans() {
+    let dir = temp_dir("decimate-cube");
+    // Unwelded unit cube: 12 triangles, one vertex per triangle corner (36 `v`
+    // lines). Quadric edge collapse needs shared vertices; without welding the
+    // collapse leaves orphan vertices and degenerate faces (the original bug).
+    let faces: [[[f64; 3]; 3]; 12] = [
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]],
+        [[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]],
+        [[0.0, 0.0, 1.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
+        [[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 1.0, 1.0]],
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 1.0, 1.0]],
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]],
+        [[1.0, 0.0, 0.0], [1.0, 1.0, 1.0], [1.0, 0.0, 1.0]],
+        [[1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0]],
+        [[0.0, 1.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 1.0]],
+        [[0.0, 1.0, 0.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+    ];
+    let mut obj = String::new();
+    let mut next = 1usize;
+    for face in faces {
+        for v in face {
+            obj.push_str(&format!("v {} {} {}\n", v[0], v[1], v[2]));
+        }
+        obj.push_str(&format!("f {} {} {}\n", next, next + 1, next + 2));
+        next += 3;
+    }
+    fs::write(dir.join("cube.obj"), obj).unwrap();
+
+    let output = run_in(
+        &dir,
+        &[
+            "decimate",
+            "--input",
+            "cube.obj",
+            "--target",
+            "6",
+            "--output",
+            "decimated.obj",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "decimate failed: {}",
+        stderr_of(&output)
+    );
+
+    let decimated = fs::read_to_string(dir.join("decimated.obj")).unwrap();
+    let mut vertex_count = 0usize;
+    let mut referenced = std::collections::HashSet::new();
+    let mut triangle_count = 0usize;
+    for line in decimated.lines() {
+        if let Some(rest) = line.strip_prefix("v ") {
+            vertex_count += 1;
+            let _ = rest;
+        } else if let Some(rest) = line.strip_prefix("f ") {
+            triangle_count += 1;
+            for token in rest.split_whitespace() {
+                let index: usize = token
+                    .split('/')
+                    .next()
+                    .unwrap()
+                    .parse()
+                    .expect("face index");
+                assert!(
+                    (1..=vertex_count).contains(&index),
+                    "face index {index} out of range for {vertex_count} vertices"
+                );
+                referenced.insert(index);
+            }
+        }
+    }
+    assert!(
+        triangle_count <= 6 && triangle_count >= 4,
+        "expected 4..=6 triangles, got {triangle_count}"
+    );
+    assert_eq!(
+        referenced.len(),
+        vertex_count,
+        "orphan vertices: {vertex_count} declared but only {} referenced",
+        referenced.len()
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn export_artifact_writes_pcd_cloud() {
     let dir = temp_dir("export-pcd");
     let cloud = dir.join("cloud.json");
