@@ -183,7 +183,10 @@ pub fn validate_splat_cloud(cloud: &GaussianSplatCloud) -> GaussianSplatValidati
 /// - `rot_0..3` (quaternion w, x, y, z; defaults to identity)
 /// - `scale_0..2` (log-scale, activated with exp; defaults to 1.0)
 ///
-/// ASCII PLY is supported. Binary PLY returns an explicit unsupported error.
+/// ASCII, binary little-endian and binary big-endian PLY are supported.
+///
+/// Binary vertex records are read by the declared property types (float32,
+/// float64, int8..uint32); list properties are rejected for splat vertices.
 pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
     // Locate the end of the header.
     let header_end = data
@@ -195,7 +198,7 @@ pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
 
     let mut format = String::new();
     let mut vertex_count: Option<usize> = None;
-    let mut properties: Vec<String> = Vec::new();
+    let mut properties: Vec<(String, String)> = Vec::new();
     let mut in_vertex = false;
 
     for line in header.lines() {
@@ -219,16 +222,16 @@ pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
                 continue;
             }
             let parts: Vec<&str> = rest.split_whitespace().collect();
-            // Skip list properties (not valid for splat vertices).
-            if parts.len() >= 4 && parts[1] == "list" {
-                continue;
+            // List properties are not valid for splat vertices.
+            if parts.len() >= 4 && parts[0] == "list" {
+                return Err("PLY vertex list properties are not supported".to_string());
             }
             // Scalar property: "property <type> <name>" -> 3 tokens, or
-            // "property <name>" -> 2 tokens (lenient).
+            // "property <name>" -> 2 tokens (lenient, ASCII-only).
             if parts.len() == 3 {
-                properties.push(parts[2].to_string());
+                properties.push((parts[2].to_string(), parts[1].to_string()));
             } else if parts.len() == 2 {
-                properties.push(parts[1].to_string());
+                properties.push((parts[1].to_string(), "float".to_string()));
             }
         }
     }
@@ -237,74 +240,148 @@ pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
     if vertex_count == 0 {
         return Err("PLY contains no vertices".to_string());
     }
-    if !format.starts_with("ascii") {
+
+    let big_endian = format.starts_with("binary_big_endian");
+    if !format.starts_with("ascii") && !format.starts_with("binary") {
         return Err(format!(
-            "Unsupported PLY splat format '{format}'; only ascii is supported"
+            "Unsupported PLY splat format '{format}'; ascii, binary_little_endian and binary_big_endian are supported"
         ));
     }
 
-    let body = std::str::from_utf8(&data[header_end..]).map_err(|_| "PLY body is not UTF-8")?;
     // Property indices are relative to the vertex element's own properties.
-    let field = |name: &str| properties.iter().position(|p| p == name);
+    let field = |name: &str| properties.iter().position(|(p, _)| p == name);
 
-    let mut splats = Vec::with_capacity(vertex_count);
-    let mut rows = 0usize;
-    for (line_no, line) in body.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        let get = |name: &str| -> Option<f32> {
-            let idx = field(name)?;
-            parts.get(idx).and_then(|v| v.parse::<f32>().ok())
-        };
-        let require = |name: &str| -> Result<f32, String> {
-            get(name).ok_or_else(|| format!("line {}: missing or invalid '{name}'", line_no + 1))
-        };
+    let splats = if format.starts_with("ascii") {
+        let body = std::str::from_utf8(&data[header_end..]).map_err(|_| "PLY body is not UTF-8")?;
+        let mut splats = Vec::with_capacity(vertex_count);
+        let mut rows = 0usize;
+        for (line_no, line) in body.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let get = |name: &str| -> Option<f32> {
+                let idx = field(name)?;
+                parts.get(idx).and_then(|v| v.parse::<f32>().ok())
+            };
+            let require = |name: &str| -> Result<f32, String> {
+                get(name)
+                    .ok_or_else(|| format!("line {}: missing or invalid '{name}'", line_no + 1))
+            };
 
-        let x = require("x")?;
-        let y = require("y")?;
-        let z = require("z")?;
+            let x = require("x")?;
+            let y = require("y")?;
+            let z = require("z")?;
 
-        // Color: SH DC components or direct RGB.
-        let color = match (get("f_dc_0"), get("f_dc_1"), get("f_dc_2")) {
-            (Some(r), Some(g), Some(b)) => [r, g, b],
-            _ => match (get("red"), get("green"), get("blue")) {
+            // Color: SH DC components or direct RGB.
+            let color = match (get("f_dc_0"), get("f_dc_1"), get("f_dc_2")) {
                 (Some(r), Some(g), Some(b)) => [r, g, b],
-                _ => [0.8, 0.8, 0.8],
-            },
-        };
+                _ => match (get("red"), get("green"), get("blue")) {
+                    (Some(r), Some(g), Some(b)) => [r, g, b],
+                    _ => [0.8, 0.8, 0.8],
+                },
+            };
 
-        let opacity = get("opacity").map(sigmoid).unwrap_or(1.0);
+            let opacity = get("opacity").map(sigmoid).unwrap_or(1.0);
 
-        let rotation = match (get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")) {
-            (Some(w), Some(a), Some(b), Some(c)) => [w, a, b, c],
-            _ => [1.0, 0.0, 0.0, 0.0],
-        };
+            let rotation = match (get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")) {
+                (Some(w), Some(a), Some(b), Some(c)) => [w, a, b, c],
+                _ => [1.0, 0.0, 0.0, 0.0],
+            };
 
-        // 3DGS PLY files store log-scale (scale_0/1/2); activate like opacity.
-        // The .splat binary format stores linear scale and is not exponentiated.
-        let scale = match (get("scale_0"), get("scale_1"), get("scale_2")) {
-            (Some(a), Some(b), Some(c)) => [a.exp(), b.exp(), c.exp()],
-            _ => [1.0, 1.0, 1.0],
-        };
+            // 3DGS PLY files store log-scale (scale_0/1/2); activate like opacity.
+            // The .splat binary format stores linear scale and is not exponentiated.
+            let scale = match (get("scale_0"), get("scale_1"), get("scale_2")) {
+                (Some(a), Some(b), Some(c)) => [a.exp(), b.exp(), c.exp()],
+                _ => [1.0, 1.0, 1.0],
+            };
 
-        splats.push(GaussianSplat {
-            position: [x, y, z],
-            scale,
-            rotation,
-            color,
-            opacity,
-        });
-        rows += 1;
-    }
+            splats.push(GaussianSplat {
+                position: [x, y, z],
+                scale,
+                rotation,
+                color,
+                opacity,
+            });
+            rows += 1;
+        }
+        if rows != vertex_count {
+            return Err(format!(
+                "PLY header declares {vertex_count} vertices but body has {rows}"
+            ));
+        }
+        splats
+    } else {
+        let mut record_size: usize = 0;
+        for (_, ty) in &properties {
+            record_size +=
+                ply_type_size(ty).ok_or_else(|| format!("Unsupported PLY property type '{ty}'"))?;
+        }
+        let body = &data[header_end..];
+        let expected = record_size * vertex_count;
+        if body.len() < expected {
+            return Err(format!(
+                "PLY binary body has {} bytes but header requires {expected}",
+                body.len()
+            ));
+        }
+        let mut splats = Vec::with_capacity(vertex_count);
+        for row in 0..vertex_count {
+            let base = row * record_size;
+            let mut cursor = base;
+            let mut values: Vec<f32> = Vec::with_capacity(properties.len());
+            for (name, ty) in &properties {
+                let size = ply_type_size(ty)
+                    .ok_or_else(|| format!("Unsupported PLY property type '{ty}'"))?;
+                let value = read_ply_scalar(&body[cursor..cursor + size], ty, big_endian)
+                    .ok_or_else(|| format!("row {row}: invalid value for property '{name}'"))?;
+                values.push(value);
+                cursor += size;
+            }
+            let get = |name: &str| -> Option<f32> {
+                let idx = field(name)?;
+                values.get(idx).copied()
+            };
+            let require = |name: &str| -> Result<f32, String> {
+                get(name).ok_or_else(|| format!("row {row}: missing or invalid '{name}'"))
+            };
 
-    if rows != vertex_count {
-        return Err(format!(
-            "PLY header declares {vertex_count} vertices but body has {rows}"
-        ));
-    }
+            let x = require("x")?;
+            let y = require("y")?;
+            let z = require("z")?;
+
+            let color = match (get("f_dc_0"), get("f_dc_1"), get("f_dc_2")) {
+                (Some(r), Some(g), Some(b)) => [r, g, b],
+                _ => match (get("red"), get("green"), get("blue")) {
+                    (Some(r), Some(g), Some(b)) => [r, g, b],
+                    _ => [0.8, 0.8, 0.8],
+                },
+            };
+
+            let opacity = get("opacity").map(sigmoid).unwrap_or(1.0);
+
+            let rotation = match (get("rot_0"), get("rot_1"), get("rot_2"), get("rot_3")) {
+                (Some(w), Some(a), Some(b), Some(c)) => [w, a, b, c],
+                _ => [1.0, 0.0, 0.0, 0.0],
+            };
+
+            let scale = match (get("scale_0"), get("scale_1"), get("scale_2")) {
+                (Some(a), Some(b), Some(c)) => [a.exp(), b.exp(), c.exp()],
+                _ => [1.0, 1.0, 1.0],
+            };
+
+            splats.push(GaussianSplat {
+                position: [x, y, z],
+                scale,
+                rotation,
+                color,
+                opacity,
+            });
+        }
+        splats
+    };
+
     if splats.is_empty() {
         return Err("No splats found in PLY file".to_string());
     }
@@ -343,6 +420,80 @@ pub fn parse_ply_splats(data: &[u8]) -> Result<GaussianSplatCloud, String> {
 /// Sigmoid function for opacity.
 fn sigmoid(x: f32) -> f32 {
     1.0 / (1.0 + (-x).exp())
+}
+
+/// Byte size of a PLY scalar property type, or `None` if unsupported.
+fn ply_type_size(ty: &str) -> Option<usize> {
+    match ty {
+        "char" | "int8" | "uchar" | "uint8" => Some(1),
+        "short" | "int16" | "ushort" | "uint16" => Some(2),
+        "int" | "int32" | "uint" | "uint32" => Some(4),
+        "float" | "float32" => Some(4),
+        "double" | "float64" => Some(8),
+        _ => None,
+    }
+}
+
+/// Read one PLY scalar value as f32, honoring endianness.
+fn read_ply_scalar(bytes: &[u8], ty: &str, big_endian: bool) -> Option<f32> {
+    let le = !big_endian;
+    match ty {
+        "char" | "int8" => Some(bytes[0] as i8 as f32),
+        "uchar" | "uint8" => Some(bytes[0] as f32),
+        "short" | "int16" => {
+            let v = if le {
+                i16::from_le_bytes([bytes[0], bytes[1]])
+            } else {
+                i16::from_be_bytes([bytes[0], bytes[1]])
+            };
+            Some(v as f32)
+        }
+        "ushort" | "uint16" => {
+            let v = if le {
+                u16::from_le_bytes([bytes[0], bytes[1]])
+            } else {
+                u16::from_be_bytes([bytes[0], bytes[1]])
+            };
+            Some(v as f32)
+        }
+        "int" | "int32" => {
+            let v = if le {
+                i32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            } else {
+                i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            };
+            Some(v as f32)
+        }
+        "uint" | "uint32" => {
+            let v = if le {
+                u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            } else {
+                u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            };
+            Some(v as f32)
+        }
+        "float" | "float32" => {
+            let v = if le {
+                f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            } else {
+                f32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+            };
+            Some(v)
+        }
+        "double" | "float64" => {
+            let v = if le {
+                f64::from_le_bytes([
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                ])
+            } else {
+                f64::from_be_bytes([
+                    bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
+                ])
+            };
+            Some(v as f32)
+        }
+        _ => None,
+    }
 }
 
 /// Parse `.splat` format Gaussian splats (32-byte little-endian records).
@@ -639,6 +790,100 @@ mod tests {
 
         let unknown = vec![0u8; 33]; // not a multiple of 32
         assert_eq!(detect_splat_format(&unknown), None);
+    }
+
+    #[test]
+    fn test_parse_ply_splats_binary_little_endian() {
+        // Build a binary_little_endian PLY with 2 vertices.
+        let mut data = Vec::new();
+        data.extend_from_slice(b"ply\n");
+        data.extend_from_slice(b"format binary_little_endian 1.0\n");
+        data.extend_from_slice(b"element vertex 2\n");
+        data.extend_from_slice(b"property float x\n");
+        data.extend_from_slice(b"property float y\n");
+        data.extend_from_slice(b"property float z\n");
+        data.extend_from_slice(b"property float f_dc_0\n");
+        data.extend_from_slice(b"property float f_dc_1\n");
+        data.extend_from_slice(b"property float f_dc_2\n");
+        data.extend_from_slice(b"property float opacity\n");
+        data.extend_from_slice(b"end_header\n");
+        // Vertex 1: (1, 2, 3), color (0.5, 0.5, 0.5), opacity 2.0
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+        data.extend_from_slice(&2.0f32.to_le_bytes());
+        data.extend_from_slice(&3.0f32.to_le_bytes());
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+        data.extend_from_slice(&0.5f32.to_le_bytes());
+        data.extend_from_slice(&2.0f32.to_le_bytes());
+        // Vertex 2: (4, 5, 6), color (0.2, 0.3, 0.4), opacity 1.0
+        data.extend_from_slice(&4.0f32.to_le_bytes());
+        data.extend_from_slice(&5.0f32.to_le_bytes());
+        data.extend_from_slice(&6.0f32.to_le_bytes());
+        data.extend_from_slice(&0.2f32.to_le_bytes());
+        data.extend_from_slice(&0.3f32.to_le_bytes());
+        data.extend_from_slice(&0.4f32.to_le_bytes());
+        data.extend_from_slice(&1.0f32.to_le_bytes());
+
+        let cloud = parse_ply_splats(&data).expect("binary LE PLY should parse");
+        assert_eq!(cloud.splats.len(), 2);
+        assert_eq!(cloud.splats[0].position, [1.0, 2.0, 3.0]);
+        assert_eq!(cloud.splats[1].position, [4.0, 5.0, 6.0]);
+        assert_eq!(cloud.splats[0].color, [0.5, 0.5, 0.5]);
+        assert!(cloud.splats[0].opacity > 0.8); // sigmoid(2.0) ≈ 0.88
+        assert_eq!(cloud.bounding_box[3], 4.0);
+        assert_eq!(cloud.bounding_box[4], 5.0);
+        assert_eq!(cloud.bounding_box[5], 6.0);
+    }
+
+    #[test]
+    fn test_parse_ply_splats_binary_big_endian() {
+        // Build a binary_big_endian PLY with 1 vertex.
+        let mut data = Vec::new();
+        data.extend_from_slice(b"ply\n");
+        data.extend_from_slice(b"format binary_big_endian 1.0\n");
+        data.extend_from_slice(b"element vertex 1\n");
+        data.extend_from_slice(b"property float x\n");
+        data.extend_from_slice(b"property float y\n");
+        data.extend_from_slice(b"property float z\n");
+        data.extend_from_slice(b"end_header\n");
+        // Vertex: (7, 8, 9) in big-endian
+        data.extend_from_slice(&7.0f32.to_be_bytes());
+        data.extend_from_slice(&8.0f32.to_be_bytes());
+        data.extend_from_slice(&9.0f32.to_be_bytes());
+
+        let cloud = parse_ply_splats(&data).expect("binary BE PLY should parse");
+        assert_eq!(cloud.splats.len(), 1);
+        assert_eq!(cloud.splats[0].position, [7.0, 8.0, 9.0]);
+    }
+
+    #[test]
+    fn test_parse_ply_splats_binary_truncated_body() {
+        // Header declares 2 vertices but body has only 1 record.
+        let mut data = Vec::new();
+        data.extend_from_slice(b"ply\n");
+        data.extend_from_slice(b"format binary_little_endian 1.0\n");
+        data.extend_from_slice(b"element vertex 2\n");
+        data.extend_from_slice(b"property float x\n");
+        data.extend_from_slice(b"property float y\n");
+        data.extend_from_slice(b"property float z\n");
+        data.extend_from_slice(b"end_header\n");
+        data.extend([0.0f32; 3].iter().flat_map(|v| v.to_le_bytes()));
+
+        let err = parse_ply_splats(&data).expect_err("truncated body should fail");
+        assert!(err.contains("header requires"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn test_parse_ply_splats_rejects_list_property() {
+        let ply = concat!(
+            "ply\n",
+            "format ascii 1.0\n",
+            "element vertex 1\n",
+            "property list uchar int neighbors\n",
+            "end_header\n",
+        );
+        let err = parse_ply_splats(ply.as_bytes()).expect_err("list property should fail");
+        assert!(err.contains("list"), "unexpected error: {err}");
     }
 
     #[test]
