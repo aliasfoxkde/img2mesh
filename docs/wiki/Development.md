@@ -20,7 +20,7 @@ Read root AGENTS.md and:
 
 - `img2mesh-core`: target-neutral project and artifact contracts.
 - `img2mesh-web`: Leptos CSR application shell.
-- `img2mesh-cli`: native CLI starter commands.
+- `img2mesh-cli`: native CLI with reconstruction, geospatial, job and benchmark commands.
 - `img2mesh-server`: optional loopback Axum capability API.
 - `img2mesh-mcp`: stdio MCP capability and manifest-validation tools.
 

@@ -2,7 +2,7 @@
 
 **Free, open-source photogrammetry and 3D reconstruction in your browser.**
 
-img2mesh is designed to turn overlapping photographs into 3D assets using a local-first workflow. The app is in early implementation: the landing page, Studio shell and starter CLI/API/MCP interfaces are present; reconstruction engines and 3D rendering are not yet released.
+img2mesh is designed to turn overlapping photographs into 3D assets using a local-first workflow. The browser application decodes and persists captures, runs a local reconstruction pipeline and renders meshes, point clouds and Gaussian splats in a Three.js viewer; the reconstruction algorithms are simplified implementations and no AI model is connected yet.
 
 ## Three output types
 
@@ -30,4 +30,4 @@ The planned Image-to-3D workflow will support deterministic 2.5D relief without 
 
 ## Project status
 
-img2mesh is in early implementation. The application shell and project contracts are being established; photogrammetry, 3D rendering, persistence, AI inference and production exports are not yet complete. Check the repository's implementation tracker for verified status.
+img2mesh is in early implementation. Capture persistence, the reconstruction pipeline and 3D rendering work locally in the browser, but the algorithms are simplified, AI inference is not connected and production exports are incomplete. Check the repository's implementation tracker for verified status.

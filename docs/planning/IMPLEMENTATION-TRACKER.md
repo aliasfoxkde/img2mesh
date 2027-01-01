@@ -1,6 +1,6 @@
 # Implementation Tracker
 
-Last updated: 2026-12-29
+Last updated: 2026-12-31
 
 ## Status policy
 
@@ -48,7 +48,7 @@ Last updated: 2026-12-29
 | API job queue and workers | Implemented (loopback starter) | Core `jobs` module: disk-first JSON job store with atomic writes, claim/complete/fail lifecycle, restart recovery (running → failed), stage-boundary cancellation; server endpoints submit/status/list/cancel/artifact with a 50 ms in-process worker; terminal-job retention (`prune_terminal` + `RetentionPolicy`, `IMG2MESH_JOB_RETENTION_MS`/`IMG2MESH_JOB_RETENTION_MAX`, pruned on startup and every 60 s); dedicated worker process (`img2mesh worker`) with `IMG2MESH_API_NO_WORKER=1` to run the API without an in-process worker; 12 core unit tests plus live HTTP e2e (retention pruning and cross-process worker). Mid-execution checkpoints planned |
 | MCP job tools | Implemented | `submit_job`, `job_status`, `list_jobs`, `cancel_job`, `job_artifact` over the shared `IMG2MESH_JOBS_DIR` store; verified cross-process (MCP submit → server worker completes → MCP artifact retrieval) |
 | MCP project tools | Implemented | `inspect_project` (manifest validation + project/capture/artifact summary JSON) and `export_project` (bounded ZIP of manifest + referenced capture/artifact files); sandboxed by explicit `IMG2MESH_PROJECT_ROOT`, canonical path checks rejecting escapes, 10 MiB manifest cap, 4096-file / 512 MiB export bounds; verified by live stdio e2e (inspect summary, archive round-trip through core reader, escape + missing-root rejection) |
-| Wiki publication | Pending | Source pages under `docs/wiki/`; external Wiki pages still require synchronization |
+| Wiki publication | Published | All 10 user-facing pages synced from `docs/wiki/` to the GitHub Wiki (2026-12-31); stale status claims corrected in Home, Getting-Started, Development and Outputs-and-Formats before publishing; links verified in Wiki context |
 | CI | Validated | Rust fmt/tests/clippy/native + WASM compile workflow passed on `main` (run 52598856615, 2026-12-29); Documentation CI and GitHub Pages deployment also passed |
 | GitHub Pages | Deployed | Pages deployment workflow passed on `main` (run 52598856499, 2026-12-29) |
 | Benchmark fixtures | Documented | Fixture categories for reconstruction, single-image-to-3D, Gaussian splat and geospatial validation |

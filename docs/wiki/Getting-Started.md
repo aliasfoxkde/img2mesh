@@ -2,7 +2,7 @@
 
 ## Current availability
 
-The repository now includes a starter Rust workspace, Leptos CSR landing/Studio/docs shell, project-manifest CLI commands, a loopback capability API and MCP starter tools. The Studio can list selected file names, but does not yet decode or persist files. No photogrammetry engine, 3D renderer or AI model is connected.
+The repository now includes a Rust workspace, a Leptos CSR landing/Studio/docs application, a native CLI with real reconstruction commands, a loopback capability/job API and MCP tools. The Studio decodes and persists capture images (raw EXIF/XMP preserved), runs the local reconstruction pipeline (capture QA, SfM, dense cloud, mesh) and renders meshes, point clouds and Gaussian splats in a Three.js viewer. The reconstruction algorithms are simplified implementations; no AI model is connected yet.
 
 ## Requirements
 
@@ -36,7 +36,7 @@ cargo run -p img2mesh-cli -- init --name "Sample project" --output project.img2m
 cargo run -p img2mesh-cli -- validate project.img2mesh.json
 ```
 
-## Planned multi-view workflow
+## Multi-view workflow
 
 1. Create and persist a project.
 2. Add overlapping photographs or selected video frames.
@@ -45,6 +45,8 @@ cargo run -p img2mesh-cli -- validate project.img2mesh.json
 5. Select a supported execution mode.
 6. Run reconstruction and inspect each stage.
 7. Review output quality and export.
+
+Steps 1–4 and 6 run locally in the browser today (browser-only execution mode); step 7 export and native/remote execution modes are still being expanded.
 
 ## Single-image workflow
 

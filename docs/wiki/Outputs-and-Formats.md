@@ -26,4 +26,4 @@ Project manifests distinguish representation-specific metadata:
 - Point cloud: point count, color/normal/intensity/classification availability and coordinate reference.
 - Gaussian splat: Gaussian count, SH degree, anisotropic scale/rotation and encoding/compression.
 
-The Rust core validates that metadata type matches the declared artifact type. This does not yet load or render those formats.
+The Rust core validates that metadata type matches the declared artifact type. The browser viewer loads and renders mesh (GLB/OBJ/STL), point-cloud (PLY/XYZ) and Gaussian-splat (PLY/.splat) bytes; splat rendering is a documented point-sprite approximation of 3DGS.
