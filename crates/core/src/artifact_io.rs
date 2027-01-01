@@ -55,14 +55,154 @@ pub struct ImportedPointCloud {
 /// A mesh imported from an interchange file.
 ///
 /// `vertices`, `normals` and `uvs` are per-corner arrays parallel to each
-/// other; `triangles` indexes into them.
+/// other; `triangles` indexes into them. `face_materials` is parallel to
+/// `triangles` and carries the `usemtl` material name for each triangle
+/// (None when the OBJ declares no material).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportedMesh {
     pub vertices: Vec<[f64; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u32; 3]>,
+    pub face_materials: Vec<Option<String>>,
     pub format: MeshFormat,
+}
+
+/// One material from a Wavefront MTL library.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MtlMaterial {
+    pub name: String,
+    /// `Ka` ambient reflectance.
+    pub ambient: Option<[f32; 3]>,
+    /// `Kd` diffuse reflectance.
+    pub diffuse: Option<[f32; 3]>,
+    /// `Ks` specular reflectance.
+    pub specular: Option<[f32; 3]>,
+    /// `Ke` emissive reflectance.
+    pub emissive: Option<[f32; 3]>,
+    /// Opacity in 0..1 from `d`, or `1 - Tr` when `Tr` is used.
+    pub opacity: Option<f32>,
+    /// `Ns` specular exponent.
+    pub specular_exponent: Option<f32>,
+    /// `map_Kd` diffuse texture path (rest of the line, may contain spaces).
+    pub diffuse_map: Option<String>,
+}
+
+/// Parse a Wavefront MTL material library.
+///
+/// Recognized directives: `newmtl`, `Ka`, `Kd`, `Ks`, `Ke`, `d`, `Tr`, `Ns`
+/// and `map_Kd`. Lines before the first `newmtl` are ignored; comments start
+/// with `#`. Malformed color triples are rejected.
+pub fn parse_mtl(data: &[u8]) -> Result<Vec<MtlMaterial>, ArtifactIoError> {
+    let text = std::str::from_utf8(data)
+        .map_err(|_| ArtifactIoError::Malformed("MTL file is not UTF-8".to_string()))?;
+    let mut materials: Vec<MtlMaterial> = Vec::new();
+    for (line_no, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let key = parts.next().unwrap_or("");
+        match key {
+            "newmtl" => {
+                let name = parts.collect::<Vec<_>>().join(" ");
+                if name.is_empty() {
+                    return Err(ArtifactIoError::Malformed(format!(
+                        "line {}: newmtl without a name",
+                        line_no + 1
+                    )));
+                }
+                materials.push(MtlMaterial {
+                    name,
+                    ambient: None,
+                    diffuse: None,
+                    specular: None,
+                    emissive: None,
+                    opacity: None,
+                    specular_exponent: None,
+                    diffuse_map: None,
+                });
+            }
+            "Ka" | "Kd" | "Ks" | "Ke" => {
+                let material = materials.last_mut().ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!(
+                        "line {}: {key} before any newmtl",
+                        line_no + 1
+                    ))
+                })?;
+                let color = [
+                    parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                        ArtifactIoError::Malformed(format!("line {}: bad {key} color", line_no + 1))
+                    })?,
+                    parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                        ArtifactIoError::Malformed(format!("line {}: bad {key} color", line_no + 1))
+                    })?,
+                    parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                        ArtifactIoError::Malformed(format!("line {}: bad {key} color", line_no + 1))
+                    })?,
+                ];
+                match key {
+                    "Ka" => material.ambient = Some(color),
+                    "Kd" => material.diffuse = Some(color),
+                    "Ks" => material.specular = Some(color),
+                    _ => material.emissive = Some(color),
+                }
+            }
+            "d" => {
+                let material = materials.last_mut().ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!("line {}: d before any newmtl", line_no + 1))
+                })?;
+                material.opacity =
+                    Some(parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                        ArtifactIoError::Malformed(format!("line {}: bad d value", line_no + 1))
+                    })?);
+            }
+            "Tr" => {
+                let material = materials.last_mut().ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!(
+                        "line {}: Tr before any newmtl",
+                        line_no + 1
+                    ))
+                })?;
+                let tr: f32 = parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!("line {}: bad Tr value", line_no + 1))
+                })?;
+                material.opacity = Some(1.0 - tr);
+            }
+            "Ns" => {
+                let material = materials.last_mut().ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!(
+                        "line {}: Ns before any newmtl",
+                        line_no + 1
+                    ))
+                })?;
+                material.specular_exponent =
+                    Some(parts.next().and_then(|v| v.parse().ok()).ok_or_else(|| {
+                        ArtifactIoError::Malformed(format!("line {}: bad Ns value", line_no + 1))
+                    })?);
+            }
+            "map_Kd" => {
+                let material = materials.last_mut().ok_or_else(|| {
+                    ArtifactIoError::Malformed(format!(
+                        "line {}: map_Kd before any newmtl",
+                        line_no + 1
+                    ))
+                })?;
+                // The path is the rest of the line (may contain spaces).
+                let path = line["map_Kd".len()..].trim();
+                if path.is_empty() {
+                    return Err(ArtifactIoError::Malformed(format!(
+                        "line {}: map_Kd without a path",
+                        line_no + 1
+                    )));
+                }
+                material.diffuse_map = Some(path.to_string());
+            }
+            _ => {} // ignore other directives (map_*, illum, etc.)
+        }
+    }
+    Ok(materials)
 }
 
 impl ImportedPointCloud {
@@ -821,6 +961,9 @@ fn parse_obj(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
     let mut normals: Vec<[f32; 3]> = Vec::new();
     let mut uvs: Vec<[f32; 2]> = Vec::new();
     let mut triangles: Vec<[u32; 3]> = Vec::new();
+    // Per-triangle material names from `usemtl` directives.
+    let mut face_materials: Vec<Option<String>> = Vec::new();
+    let mut current_material: Option<String> = None;
 
     // Resolve one OBJ face index (1-based, negative = relative to end).
     let resolve = |idx: i64, len: usize| -> Result<usize, ArtifactIoError> {
@@ -935,9 +1078,14 @@ fn parse_obj(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
                     }
                     let base = (triangles.len() as u32) * 3;
                     triangles.push([base, base + 1, base + 2]);
+                    face_materials.push(current_material.clone());
                 }
             }
-            _ => {} // ignore other directives (o, g, s, usemtl, …)
+            Some("usemtl") => {
+                let name = parts.collect::<Vec<_>>().join(" ");
+                current_material = if name.is_empty() { None } else { Some(name) };
+            }
+            _ => {} // ignore other directives (o, g, s, mtllib, …)
         }
     }
     if vertices.is_empty() {
@@ -950,6 +1098,7 @@ fn parse_obj(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
         normals,
         uvs,
         triangles,
+        face_materials,
         format: MeshFormat::Obj,
     })
 }
@@ -987,6 +1136,7 @@ fn parse_stl(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
                 normals,
                 uvs: Vec::new(),
                 triangles,
+                face_materials: Vec::new(),
                 format: MeshFormat::Stl,
             });
         }
@@ -1060,6 +1210,7 @@ fn parse_stl(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
         normals,
         uvs: Vec::new(),
         triangles,
+        face_materials: Vec::new(),
         format: MeshFormat::Stl,
     })
 }
@@ -1571,6 +1722,7 @@ fn parse_glb(data: &[u8]) -> Result<ImportedMesh, ArtifactIoError> {
         normals: normals_final,
         uvs: uvs_final,
         triangles,
+        face_materials: Vec::new(),
         format: MeshFormat::Glb,
     })
 }
@@ -2175,6 +2327,68 @@ WIDTH 2\nHEIGHT 1\nPOINTS 2\nDATA binary\n",
             parse_point_cloud(&data, PointCloudFormat::Pcd),
             Err(ArtifactIoError::UnexpectedEof)
         ));
+    }
+
+    #[test]
+    fn mtl_parses_materials() {
+        let data = b"# library\nnewmtl red\nKa 0.1 0.0 0.0\nKd 1.0 0.0 0.0\nKs 0.5 0.5 0.5\nNs 96.5\nd 0.75\nmap_Kd textures/red diffuse.png\nnewmtl glass\nTr 0.25\nKe 0.0 0.1 0.2\n";
+        let materials = parse_mtl(data).unwrap();
+        assert_eq!(materials.len(), 2);
+        assert_eq!(materials[0].name, "red");
+        assert_eq!(materials[0].ambient, Some([0.1, 0.0, 0.0]));
+        assert_eq!(materials[0].diffuse, Some([1.0, 0.0, 0.0]));
+        assert_eq!(materials[0].specular, Some([0.5, 0.5, 0.5]));
+        assert_eq!(materials[0].specular_exponent, Some(96.5));
+        assert_eq!(materials[0].opacity, Some(0.75));
+        assert_eq!(
+            materials[0].diffuse_map.as_deref(),
+            Some("textures/red diffuse.png")
+        );
+        assert_eq!(materials[1].name, "glass");
+        // Tr 0.25 → opacity 0.75.
+        assert_eq!(materials[1].opacity, Some(0.75));
+        assert_eq!(materials[1].emissive, Some([0.0, 0.1, 0.2]));
+    }
+
+    #[test]
+    fn mtl_rejects_bad_color() {
+        let data = b"newmtl bad\nKd 1.0 nope 0.0\n";
+        assert!(matches!(
+            parse_mtl(data),
+            Err(ArtifactIoError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn mtl_rejects_property_before_newmtl() {
+        let data = b"Kd 1.0 0.0 0.0\n";
+        assert!(matches!(
+            parse_mtl(data),
+            Err(ArtifactIoError::Malformed(_))
+        ));
+    }
+
+    #[test]
+    fn obj_tracks_usemtl_materials() {
+        let data = b"mtllib scene.mtl\no cube\nv 0 0 0\nv 1 0 0\nv 0 1 0\nv 0 0 1\n\
+usemtl red\nf 1 2 3\nusemtl blue\nf 2 4 3\nf 1 3 4\n";
+        let mesh = parse_mesh(data, MeshFormat::Obj).unwrap();
+        assert_eq!(mesh.triangles.len(), 3);
+        assert_eq!(
+            mesh.face_materials,
+            vec![
+                Some("red".to_string()),
+                Some("blue".to_string()),
+                Some("blue".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn obj_without_usemtl_has_no_materials() {
+        let data = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
+        let mesh = parse_mesh(data, MeshFormat::Obj).unwrap();
+        assert_eq!(mesh.face_materials, vec![None]);
     }
 
     #[test]
