@@ -88,6 +88,96 @@ pub struct MtlMaterial {
     pub diffuse_map: Option<String>,
 }
 
+/// A material resolved for viewer rendering: name, RGB color and opacity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedMaterial {
+    pub name: String,
+    /// Diffuse color in 0..1 (from `Kd`, or a deterministic fallback).
+    pub color: [f32; 3],
+    /// Opacity in 0..1 (from `d`/`Tr`, or 1.0).
+    pub opacity: f32,
+}
+
+/// Default viewer color (`#6fa9ff`) for triangles without a material.
+const DEFAULT_MATERIAL_COLOR: [f32; 3] = [0.435, 0.663, 1.0];
+
+/// Resolve per-triangle material assignments for viewer rendering.
+///
+/// Returns the material index for each triangle (parallel to
+/// `face_materials`) and the resolved materials in first-appearance order.
+/// Index 0 is always a default material for triangles without `usemtl`.
+/// Names found in `library` take their `Kd` color (default color when
+/// absent) and opacity from `d`/`Tr`; names missing from the library get a
+/// deterministic color derived from the name hash so material groups stay
+/// visually distinct across loads.
+pub fn resolve_face_materials(
+    face_materials: &[Option<String>],
+    library: &[MtlMaterial],
+) -> (Vec<usize>, Vec<ResolvedMaterial>) {
+    let mut indices = Vec::with_capacity(face_materials.len());
+    let mut materials = vec![ResolvedMaterial {
+        name: "<default>".to_string(),
+        color: DEFAULT_MATERIAL_COLOR,
+        opacity: 1.0,
+    }];
+    let mut name_to_index: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for name in face_materials {
+        let Some(name) = name else {
+            indices.push(0);
+            continue;
+        };
+        let index = *name_to_index.entry(name.as_str()).or_insert_with(|| {
+            let library_material = library.iter().find(|m| m.name == *name);
+            let color = library_material
+                .and_then(|m| m.diffuse)
+                .unwrap_or_else(|| deterministic_material_color(name));
+            let opacity = library_material.and_then(|m| m.opacity).unwrap_or(1.0);
+            materials.push(ResolvedMaterial {
+                name: name.to_string(),
+                color,
+                opacity,
+            });
+            materials.len() - 1
+        });
+        indices.push(index);
+    }
+    (indices, materials)
+}
+
+/// Deterministic RGB color for a material name missing from the library
+/// (FNV-1a hash mapped to a saturated HSV hue).
+fn deterministic_material_color(name: &str) -> [f32; 3] {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in name.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hsv_to_rgb((hash % 360) as f32, 0.55, 0.95)
+}
+
+/// Convert HSV (h in degrees, s/v in 0..1) to RGB in 0..1.
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> [f32; 3] {
+    let c = v * s;
+    let hp = h / 60.0;
+    let x = c * (1.0 - ((hp % 2.0) - 1.0).abs());
+    let (r1, g1, b1) = if hp < 1.0 {
+        (c, x, 0.0)
+    } else if hp < 2.0 {
+        (x, c, 0.0)
+    } else if hp < 3.0 {
+        (0.0, c, x)
+    } else if hp < 4.0 {
+        (0.0, x, c)
+    } else if hp < 5.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    let m = v - c;
+    [r1 + m, g1 + m, b1 + m]
+}
+
 /// Parse a Wavefront MTL material library.
 ///
 /// Recognized directives: `newmtl`, `Ka`, `Kd`, `Ks`, `Ke`, `d`, `Tr`, `Ns`
@@ -2389,6 +2479,63 @@ usemtl red\nf 1 2 3\nusemtl blue\nf 2 4 3\nf 1 3 4\n";
         let data = b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n";
         let mesh = parse_mesh(data, MeshFormat::Obj).unwrap();
         assert_eq!(mesh.face_materials, vec![None]);
+    }
+
+    #[test]
+    fn resolve_face_materials_orders_and_colors() {
+        let face_materials = vec![
+            Some("red".to_string()),
+            None,
+            Some("blue".to_string()),
+            Some("red".to_string()),
+            Some("unknown".to_string()),
+        ];
+        let library = vec![
+            MtlMaterial {
+                name: "red".to_string(),
+                ambient: None,
+                diffuse: Some([1.0, 0.0, 0.0]),
+                specular: None,
+                emissive: None,
+                opacity: Some(0.5),
+                specular_exponent: None,
+                diffuse_map: None,
+            },
+            MtlMaterial {
+                name: "blue".to_string(),
+                ambient: None,
+                diffuse: Some([0.0, 0.0, 1.0]),
+                specular: None,
+                emissive: None,
+                opacity: None,
+                specular_exponent: None,
+                diffuse_map: None,
+            },
+        ];
+        let (indices, materials) = resolve_face_materials(&face_materials, &library);
+        assert_eq!(indices, vec![1, 0, 2, 1, 3]);
+        assert_eq!(materials.len(), 4);
+        assert_eq!(materials[0].name, "<default>");
+        assert_eq!(materials[0].color, DEFAULT_MATERIAL_COLOR);
+        assert_eq!(materials[1].name, "red");
+        assert_eq!(materials[1].color, [1.0, 0.0, 0.0]);
+        assert_eq!(materials[1].opacity, 0.5);
+        assert_eq!(materials[2].name, "blue");
+        assert_eq!(materials[2].opacity, 1.0);
+        assert_eq!(materials[3].name, "unknown");
+        // Fallback color is deterministic and distinct from the default.
+        let (_, materials_again) = resolve_face_materials(&face_materials, &library);
+        assert_eq!(materials[3].color, materials_again[3].color);
+        assert_ne!(materials[3].color, DEFAULT_MATERIAL_COLOR);
+    }
+
+    #[test]
+    fn resolve_face_materials_all_none_uses_default_only() {
+        let face_materials = vec![None, None];
+        let (indices, materials) = resolve_face_materials(&face_materials, &[]);
+        assert_eq!(indices, vec![0, 0]);
+        assert_eq!(materials.len(), 1);
+        assert_eq!(materials[0].name, "<default>");
     }
 
     #[test]

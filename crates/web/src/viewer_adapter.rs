@@ -510,10 +510,17 @@ impl ThreeJsViewer {
             {
                 let _ = Self::call_method(&geometry, "dispose", &[]);
             }
-            if let Ok(material) = Reflect::get(&asset, &JsValue::from_str("material"))
-                .and_then(|m| m.dyn_into::<Object>())
-            {
-                let _ = Self::call_method(&material, "dispose", &[]);
+            if let Ok(material) = Reflect::get(&asset, &JsValue::from_str("material")) {
+                // Multi-material meshes carry an array of materials.
+                if let Ok(materials) = material.clone().dyn_into::<Array>() {
+                    for i in 0..materials.length() {
+                        if let Ok(single) = materials.get(i).dyn_into::<Object>() {
+                            let _ = Self::call_method(&single, "dispose", &[]);
+                        }
+                    }
+                } else if let Ok(single) = material.dyn_into::<Object>() {
+                    let _ = Self::call_method(&single, "dispose", &[]);
+                }
             }
         }
     }
@@ -535,60 +542,171 @@ impl ThreeJsViewer {
             .display_name
             .as_deref()
             .unwrap_or(handle.asset_id.as_str());
-        self.add_mesh_object(&mesh, name)
+        self.add_mesh_object(&mesh, name, &[])
     }
 
     /// Load a mesh from raw bytes, detecting GLB/OBJ/STL from the content.
-    pub fn load_mesh_bytes(&mut self, data: &[u8], display_name: &str) -> Result<(), String> {
+    ///
+    /// `mtl` carries optional Wavefront MTL library bytes; when the OBJ
+    /// references materials by name, they are resolved against this library
+    /// (names missing from the library get deterministic fallback colors).
+    pub fn load_mesh_bytes(
+        &mut self,
+        data: &[u8],
+        display_name: &str,
+        mtl: &[u8],
+    ) -> Result<(), String> {
         let format = img2mesh_core::artifact_io::detect_mesh_format(data)
             .ok_or_else(|| "Could not detect mesh format from file content".to_string())?;
         let mesh = img2mesh_core::artifact_io::parse_mesh(data, format)
             .map_err(|e| format!("Failed to parse mesh: {e}"))?;
-        self.add_mesh_object(&mesh, display_name)
+        let library = if mtl.is_empty() {
+            Vec::new()
+        } else {
+            img2mesh_core::artifact_io::parse_mtl(mtl)
+                .map_err(|e| format!("Failed to parse MTL library: {e}"))?
+        };
+        self.add_mesh_object(&mesh, display_name, &library)
+    }
+
+    /// Convert an RGB color in 0..1 to a CSS hex string for Three.js.
+    fn rgb_to_hex(color: [f32; 3]) -> String {
+        let to_u8 = |c: f32| (c.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!(
+            "#{:02x}{:02x}{:02x}",
+            to_u8(color[0]),
+            to_u8(color[1]),
+            to_u8(color[2])
+        )
     }
 
     /// Build a Three.js Mesh from a parsed mesh and add it to the scene.
+    ///
+    /// When the mesh carries per-triangle `usemtl` assignments, consecutive
+    /// triangles sharing a material are grouped with `BufferGeometry.addGroup`
+    /// and rendered with one `MeshStandardMaterial` per resolved material.
     fn add_mesh_object(
         &mut self,
         mesh: &img2mesh_core::artifact_io::ImportedMesh,
         name: &str,
+        library: &[img2mesh_core::artifact_io::MtlMaterial],
     ) -> Result<(), String> {
         self.clear_current_asset();
 
         let geometry =
             self.build_geometry(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles)?;
 
-        // MeshStandardMaterial takes a single options object, not
-        // positional (color, roughness) arguments.
-        let material_options = js_sys::Object::new();
-        js_sys::Reflect::set(
-            &material_options,
-            &JsValue::from_str("color"),
-            &JsValue::from_str("#6fa9ff"),
-        )
-        .map_err(|e| format!("Failed to set material color: {e:?}"))?;
-        js_sys::Reflect::set(
-            &material_options,
-            &JsValue::from_str("roughness"),
-            &JsValue::from_f64(0.3),
-        )
-        .map_err(|e| format!("Failed to set material roughness: {e:?}"))?;
-        let material = Self::call_constructor_with_args(
-            &self.three,
-            "MeshStandardMaterial",
-            &[material_options.into()],
-        )?;
-        let _ = Reflect::set(
-            &material,
-            &JsValue::from_str("side"),
-            &JsValue::from_f64(2.0), // DoubleSide
-        );
+        let has_materials = mesh.face_materials.iter().any(|m| m.is_some());
+        let mesh_object = if has_materials {
+            let (indices, materials) =
+                img2mesh_core::artifact_io::resolve_face_materials(&mesh.face_materials, library);
 
-        let mesh_object = Self::call_constructor_with_args(
-            &self.three,
-            "Mesh",
-            &[geometry.into(), material.into()],
-        )?;
+            // Group consecutive triangles by material index.
+            let mut groups: Vec<(usize, usize, usize)> = Vec::new(); // (material, start, count)
+            let mut current = indices.first().copied().unwrap_or(0);
+            let mut start = 0usize;
+            for (i, &index) in indices.iter().enumerate() {
+                if index != current {
+                    groups.push((current, start, i - start));
+                    current = index;
+                    start = i;
+                }
+            }
+            if !indices.is_empty() {
+                groups.push((current, start, indices.len() - start));
+            }
+            for (material_index, start, count) in &groups {
+                Self::call_method_void(
+                    &geometry,
+                    "addGroup",
+                    &[
+                        JsValue::from_f64(*start as f64 * 3.0),
+                        JsValue::from_f64(*count as f64 * 3.0),
+                        JsValue::from_f64(*material_index as f64),
+                    ],
+                )?;
+            }
+
+            let materials_array = Array::new();
+            for material in &materials {
+                let material_options = js_sys::Object::new();
+                Reflect::set(
+                    &material_options,
+                    &JsValue::from_str("color"),
+                    &JsValue::from_str(&Self::rgb_to_hex(material.color)),
+                )
+                .map_err(|e| format!("Failed to set material color: {e:?}"))?;
+                Reflect::set(
+                    &material_options,
+                    &JsValue::from_str("roughness"),
+                    &JsValue::from_f64(0.3),
+                )
+                .map_err(|e| format!("Failed to set material roughness: {e:?}"))?;
+                if material.opacity < 1.0 {
+                    Reflect::set(
+                        &material_options,
+                        &JsValue::from_str("transparent"),
+                        &JsValue::from_bool(true),
+                    )
+                    .map_err(|e| format!("Failed to set material transparency: {e:?}"))?;
+                    Reflect::set(
+                        &material_options,
+                        &JsValue::from_str("opacity"),
+                        &JsValue::from_f64(material.opacity as f64),
+                    )
+                    .map_err(|e| format!("Failed to set material opacity: {e:?}"))?;
+                }
+                let material_object = Self::call_constructor_with_args(
+                    &self.three,
+                    "MeshStandardMaterial",
+                    &[material_options.into()],
+                )?;
+                let _ = Reflect::set(
+                    &material_object,
+                    &JsValue::from_str("side"),
+                    &JsValue::from_f64(2.0), // DoubleSide
+                );
+                materials_array.push(&material_object);
+            }
+
+            Self::call_constructor_with_args(
+                &self.three,
+                "Mesh",
+                &[geometry.into(), materials_array.into()],
+            )?
+        } else {
+            // MeshStandardMaterial takes a single options object, not
+            // positional (color, roughness) arguments.
+            let material_options = js_sys::Object::new();
+            js_sys::Reflect::set(
+                &material_options,
+                &JsValue::from_str("color"),
+                &JsValue::from_str("#6fa9ff"),
+            )
+            .map_err(|e| format!("Failed to set material color: {e:?}"))?;
+            js_sys::Reflect::set(
+                &material_options,
+                &JsValue::from_str("roughness"),
+                &JsValue::from_f64(0.3),
+            )
+            .map_err(|e| format!("Failed to set material roughness: {e:?}"))?;
+            let material = Self::call_constructor_with_args(
+                &self.three,
+                "MeshStandardMaterial",
+                &[material_options.into()],
+            )?;
+            let _ = Reflect::set(
+                &material,
+                &JsValue::from_str("side"),
+                &JsValue::from_f64(2.0), // DoubleSide
+            );
+
+            Self::call_constructor_with_args(
+                &self.three,
+                "Mesh",
+                &[geometry.into(), material.into()],
+            )?
+        };
         let _ = Reflect::set(
             &mesh_object,
             &JsValue::from_str("name"),

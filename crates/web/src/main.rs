@@ -89,13 +89,15 @@ fn sanitize_file_name(name: Option<&String>) -> Option<String> {
 ///
 /// Mesh formats (GLB/OBJ/STL) go through the mesh loader; PLY files carrying
 /// `f_dc_0` are Gaussian splats, other PLY/XYZ files are point clouds.
+/// `mtl` carries optional Wavefront MTL library bytes for OBJ materials.
 fn load_model_bytes(
     viewer: &mut viewer_adapter::ThreeJsViewer,
     data: &[u8],
     name: &str,
+    mtl: &[u8],
 ) -> Result<(), String> {
     if img2mesh_core::artifact_io::detect_mesh_format(data).is_some() {
-        return viewer.load_mesh_bytes(data, name);
+        return viewer.load_mesh_bytes(data, name, mtl);
     }
     if data.starts_with(b"ply") {
         let head = &data[..data.len().min(4096)];
@@ -453,7 +455,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
     // Cancellation is checked cooperatively between pipeline stages.
     // Models imported before the viewer initializes are queued here.
     thread_local! {
-        static PENDING_MODELS: std::cell::RefCell<Vec<(String, Vec<u8>)>> =
+        // (file name, model bytes, optional MTL library bytes)
+        static PENDING_MODELS: std::cell::RefCell<Vec<(String, Vec<u8>, Vec<u8>)>> =
             const { std::cell::RefCell::new(Vec::new()) };
         static CANCEL_FLAG: Cell<bool> = const { Cell::new(false) };
     }
@@ -528,17 +531,38 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         set_model_names.set(names);
 
         // Read each file and load it into the viewer, or queue it until the
-        // viewer initializes.
+        // viewer initializes. MTL files in the same selection are collected
+        // first so meshes can resolve their materials.
         let files_clone = files;
         wasm_bindgen_futures::spawn_local(async move {
             let mut loaded = 0usize;
             let mut queued = 0usize;
             let mut errors = Vec::new();
+            let mut mtl_bytes: Vec<u8> = Vec::new();
             for i in 0..files_clone.length() {
                 let Some(file) = files_clone.item(i) else {
                     continue;
                 };
                 let name = file.name();
+                if !name.to_ascii_lowercase().ends_with(".mtl") {
+                    continue;
+                }
+                match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
+                    Ok(buffer) => {
+                        mtl_bytes.extend_from_slice(&js_sys::Uint8Array::new(&buffer).to_vec())
+                    }
+                    Err(_) => errors.push(format!("{name}: failed to read file")),
+                }
+            }
+            let mtl_used = !mtl_bytes.is_empty();
+            for i in 0..files_clone.length() {
+                let Some(file) = files_clone.item(i) else {
+                    continue;
+                };
+                let name = file.name();
+                if name.to_ascii_lowercase().ends_with(".mtl") {
+                    continue; // consumed as a material library
+                }
                 let bytes = match wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await {
                     Ok(buffer) => js_sys::Uint8Array::new(&buffer).to_vec(),
                     Err(_) => {
@@ -549,7 +573,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                 let mut handled = false;
                 VIEWER_HANDLE.with(|h| {
                     if let Some(viewer) = h.borrow_mut().as_mut() {
-                        match load_model_bytes(viewer, &bytes, &name) {
+                        match load_model_bytes(viewer, &bytes, &name, &mtl_bytes) {
                             Ok(()) => {
                                 loaded += 1;
                                 handled = true;
@@ -562,11 +586,17 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     }
                 });
                 if !handled {
-                    PENDING_MODELS.with(|p| p.borrow_mut().push((name.clone(), bytes)));
+                    PENDING_MODELS.with(|p| {
+                        p.borrow_mut()
+                            .push((name.clone(), bytes, mtl_bytes.clone()))
+                    });
                     queued += 1;
                 }
             }
             let mut status = format!("Loaded {loaded} model file(s)");
+            if mtl_used {
+                status.push_str(" with MTL materials");
+            }
             if queued > 0 {
                 status.push_str(&format!("; {queued} queued until the viewer initializes"));
             }
@@ -1033,8 +1063,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                         let mut errors = Vec::new();
                         VIEWER_HANDLE.with(|h| {
                             if let Some(viewer) = h.borrow_mut().as_mut() {
-                                for (name, bytes) in &pending {
-                                    match load_model_bytes(viewer, bytes, name) {
+                                for (name, bytes, mtl) in &pending {
+                                    match load_model_bytes(viewer, bytes, name, mtl) {
                                         Ok(()) => loaded += 1,
                                         Err(e) => errors.push(format!("{name}: {e}")),
                                     }
@@ -1516,14 +1546,14 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         VIEWER_HANDLE.with(|h| {
             if let Some(viewer) = h.borrow_mut().as_mut() {
                 set_viewer_status.set(format!("Loading fixture: {fixture_name}…"));
-                match load_model_bytes(viewer, fixture_data, fixture_name) {
+                match load_model_bytes(viewer, fixture_data, fixture_name, &[]) {
                     Ok(()) => set_viewer_status.set(format!("Loaded fixture: {fixture_name}")),
                     Err(e) => set_viewer_status.set(format!("Failed to load fixture: {e}")),
                 }
             } else {
                 PENDING_MODELS.with(|p| {
                     p.borrow_mut()
-                        .push((fixture_name.to_string(), fixture_data.to_vec()))
+                        .push((fixture_name.to_string(), fixture_data.to_vec(), Vec::new()))
                 });
                 set_viewer_status.set(format!(
                     "Viewer not initialized. Queued fixture {fixture_name}; click 'Initialize viewer'."
@@ -1998,8 +2028,8 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                     <div class="inspector-group">
                         <span class="inspector-label">"3D ASSET IMPORT"</span>
                         <label class="asset-import-button" for="model-input">"＋ Import existing 3D asset"</label>
-                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.ply,.stl,.splat,.spz,.sog,.ksplat" multiple on:change=on_models_changed />
-                        <small class="format-note">"GLB · glTF · OBJ · PLY · STL · SPLAT · SPZ"</small>
+                        <input id="model-input" class="visually-hidden" type="file" accept=".glb,.gltf,.obj,.mtl,.ply,.stl,.splat,.spz,.sog,.ksplat" multiple on:change=on_models_changed />
+                        <small class="format-note">"GLB · glTF · OBJ · MTL · PLY · STL · SPLAT · SPZ"</small>
                         <div class="selected-models">{move || model_names.get().into_iter().map(|name| view!{<span>{name}</span>}).collect_view()}</div>
                     </div>
                     <div class="inspector-group"><span class="inspector-label">"RUNTIME"</span><div class="runtime-state"><i></i>"Browser only"</div><p>"No API or cloud worker connected."</p></div>
