@@ -128,6 +128,11 @@ pub struct ThreeJsViewer {
     camera: Object,
     renderer: Object,
     canvas: web_sys::HtmlCanvasElement,
+    /// The canvas's parent element. Three.js `setSize` writes inline
+    /// `width`/`height` styles onto the canvas, so measuring the canvas
+    /// itself creates a feedback loop (a 1px canvas measures 1px). The
+    /// container is the stable layout source for sizing.
+    container: web_sys::HtmlElement,
     orbit: Rc<RefCell<OrbitState>>,
     animation_id: Option<i32>,
     render_closure: Option<RenderClosure>,
@@ -167,6 +172,10 @@ impl ThreeJsViewer {
         let canvas = canvas_element
             .dyn_into::<web_sys::HtmlCanvasElement>()
             .map_err(|_| "Element is not a canvas".to_string())?;
+        let container = canvas
+            .parent_element()
+            .and_then(|el| el.dyn_into::<web_sys::HtmlElement>().ok())
+            .ok_or_else(|| "Canvas has no HTML parent container".to_string())?;
 
         // Render into the page's existing canvas instead of creating a new
         // one: a <canvas> element cannot host child elements, so appending
@@ -187,9 +196,11 @@ impl ThreeJsViewer {
         let renderer =
             Self::call_constructor_with_args(&three, "WebGLRenderer", &[renderer_options.into()])?;
 
-        // Size the renderer to the canvas.
-        let width = canvas.client_width().max(1) as f64;
-        let height = canvas.client_height().max(1) as f64;
+        // Size the renderer to the container's content box. Measuring the
+        // canvas itself would read back the inline styles Three.js writes
+        // (a 1px canvas measures 1px), so the container is the source.
+        let width = Self::container_content_width(&container).max(1) as f64;
+        let height = Self::container_content_height(&container).max(1) as f64;
         let _ = Self::call_method_void(
             &renderer,
             "setSize",
@@ -249,6 +260,7 @@ impl ThreeJsViewer {
             camera,
             renderer,
             canvas,
+            container,
             orbit,
             animation_id: None,
             render_closure: None,
@@ -1092,11 +1104,49 @@ impl ThreeJsViewer {
         orbit.apply_to_camera(&self.camera);
     }
 
-    /// Re-sync the drawing buffer and camera aspect to the canvas's current
-    /// client size. No-op while the canvas is hidden (zero client size).
+    /// Content-box width of an element (clientWidth minus horizontal padding).
+    fn container_content_width(el: &web_sys::HtmlElement) -> u32 {
+        let style = web_sys::window()
+            .and_then(|w| w.get_computed_style(el).ok())
+            .flatten();
+        let padding = |key: &str| -> f64 {
+            style
+                .as_ref()
+                .and_then(|s| s.get_property_value(key).ok())
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        let horizontal = padding("padding-left") + padding("padding-right");
+        (el.client_width() as f64 - horizontal).max(0.0) as u32
+    }
+
+    /// Content-box height of an element (clientHeight minus vertical padding).
+    fn container_content_height(el: &web_sys::HtmlElement) -> u32 {
+        let style = web_sys::window()
+            .and_then(|w| w.get_computed_style(el).ok())
+            .flatten();
+        let padding = |key: &str| -> f64 {
+            style
+                .as_ref()
+                .and_then(|s| s.get_property_value(key).ok())
+                .and_then(|v| v.parse::<f64>().ok())
+                .unwrap_or(0.0)
+                .max(0.0)
+        };
+        let vertical = padding("padding-top") + padding("padding-bottom");
+        (el.client_height() as f64 - vertical).max(0.0) as u32
+    }
+
+    /// Re-sync the drawing buffer and camera aspect to the container's
+    /// current content size. No-op while the panel is hidden (zero size).
+    ///
+    /// The container (not the canvas) is measured: Three.js `setSize` writes
+    /// inline `width`/`height` styles onto the canvas, so reading the canvas
+    /// back would return the previously-set size and never grow.
     pub fn sync_size(&mut self) {
-        let width = self.canvas.client_width();
-        let height = self.canvas.client_height();
+        let width = Self::container_content_width(&self.container);
+        let height = Self::container_content_height(&self.container);
         if width == 0 || height == 0 {
             return;
         }
