@@ -1090,6 +1090,25 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             Err(e) => set_export_status.set(Some(format!("Mesh export failed: {e}"))),
         }
     };
+    let on_export_mesh_glb = move |_| {
+        let Some(mesh) = reconstruction_mesh.get() else {
+            set_export_status.set(Some("No reconstructed mesh to export yet".to_string()));
+            return;
+        };
+        let glb = img2mesh_core::artifact_io::export_mesh_glb(&mesh);
+        let file_name = format!(
+            "{}-mesh.glb",
+            sanitize_file_name(Some(&project_name.get())).unwrap_or_else(|| "img2mesh".into())
+        );
+        match download_bytes(&file_name, &glb) {
+            Ok(()) => set_export_status.set(Some(format!(
+                "Exported {} vertices / {} triangles as {file_name}",
+                mesh.vertices.len(),
+                mesh.triangles.len()
+            ))),
+            Err(e) => set_export_status.set(Some(format!("GLB export failed: {e}"))),
+        }
+    };
     let on_export_point_cloud = move |_| {
         let Some(cloud) = reconstruction_point_cloud.get() else {
             set_export_status.set(Some("No dense point cloud to export yet".to_string()));
@@ -1874,6 +1893,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                             reconstruction_mesh.get().map(|m| m.triangles.len()).unwrap_or(0)
                                         )}</div>
                                         <button class="button button-secondary" on:click=on_export_mesh>"Download OBJ"</button>
+                                        <button class="button button-secondary" on:click=on_export_mesh_glb>"Download GLB"</button>
                                     </div>
                                 </div>
                                 {move || export_status.get().map(|status| view! {

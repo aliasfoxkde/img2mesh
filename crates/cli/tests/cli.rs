@@ -314,6 +314,40 @@ fn export_artifact_rejects_unknown_kind_and_format() {
 }
 
 #[test]
+fn export_artifact_writes_glb_mesh() {
+    let dir = temp_dir("export-glb");
+    let obj = dir.join("mesh.obj");
+    fs::write(&obj, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    let output = run_in(
+        &dir,
+        &[
+            "export-artifact",
+            "--input",
+            "mesh.obj",
+            "--kind",
+            "mesh",
+            "--format",
+            "glb",
+            "--output",
+            "mesh.glb",
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "glb export failed: {}",
+        stderr_of(&output)
+    );
+    let glb = fs::read(dir.join("mesh.glb")).unwrap();
+    // GLB magic "glTF" + version 2.
+    assert_eq!(&glb[0..4], b"glTF");
+    assert_eq!(u32::from_le_bytes(glb[4..8].try_into().unwrap()), 2);
+    // Declared total length matches the file.
+    let declared = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
+    assert_eq!(declared, glb.len());
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn bench_runs_over_checked_in_fixtures() {
     let dir = temp_dir("bench");
     let report = dir.join("bench.json");

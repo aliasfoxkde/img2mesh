@@ -820,6 +820,182 @@ pub fn export_mesh_stl(mesh: &MeshGenerationResult) -> Vec<u8> {
     export_stl_parts(&mesh.vertices, &mesh.triangles)
 }
 
+/// Export mesh parts as GLB (glTF 2.0 binary).
+///
+/// Writes POSITION (float32 VEC3, with min/max), optional NORMAL (float32
+/// VEC3) and TEXCOORD_0 (float32 VEC2) attributes plus uint32 indices into
+/// one BIN chunk. Vertex positions are stored as float32; the in-memory
+/// f64 precision is reduced on export.
+pub fn export_glb_parts(
+    vertices: &[[f64; 3]],
+    normals: &[[f32; 3]],
+    uvs: &[[f32; 2]],
+    triangles: &[[u32; 3]],
+) -> Vec<u8> {
+    // Binary buffer layout: positions, normals, uvs, indices.
+    // Every component is 4 bytes, so sequential layout stays 4-byte aligned.
+    let mut bin: Vec<u8> = Vec::new();
+    let mut min = [f64::MAX; 3];
+    let mut max = [f64::MIN; 3];
+    for v in vertices {
+        for axis in 0..3 {
+            min[axis] = min[axis].min(v[axis]);
+            max[axis] = max[axis].max(v[axis]);
+        }
+        for component in v {
+            bin.extend_from_slice(&(*component as f32).to_le_bytes());
+        }
+    }
+    if vertices.is_empty() {
+        min = [0.0; 3];
+        max = [0.0; 3];
+    }
+    let position_offset = 0usize;
+    let position_length = vertices.len() * 3 * 4;
+
+    let normal_offset = bin.len();
+    for n in normals {
+        for component in n {
+            bin.extend_from_slice(&component.to_le_bytes());
+        }
+    }
+    let normal_length = normals.len() * 3 * 4;
+
+    let uv_offset = bin.len();
+    for t in uvs {
+        bin.extend_from_slice(&t[0].to_le_bytes());
+        bin.extend_from_slice(&t[1].to_le_bytes());
+    }
+    let uv_length = uvs.len() * 2 * 4;
+
+    let index_offset = bin.len();
+    for tri in triangles {
+        for idx in tri {
+            bin.extend_from_slice(&idx.to_le_bytes());
+        }
+    }
+    let index_length = triangles.len() * 3 * 4;
+
+    // Accessor/bufferView indices depend on which optional attributes exist.
+    let mut attributes = serde_json::Map::new();
+    let mut accessors = Vec::new();
+    let mut buffer_views = Vec::new();
+
+    attributes.insert("POSITION".to_string(), serde_json::Value::Number(0.into()));
+    accessors.push(serde_json::json!({
+        "bufferView": 0,
+        "componentType": 5126,
+        "count": vertices.len(),
+        "type": "VEC3",
+        "min": [min[0], min[1], min[2]],
+        "max": [max[0], max[1], max[2]],
+    }));
+    buffer_views.push(serde_json::json!({
+        "buffer": 0,
+        "byteOffset": position_offset,
+        "byteLength": position_length,
+        "target": 34962,
+    }));
+
+    let mut next_accessor = 1usize;
+    let mut next_view = 1usize;
+    if !normals.is_empty() {
+        attributes.insert(
+            "NORMAL".to_string(),
+            serde_json::Value::Number((next_accessor as u64).into()),
+        );
+        accessors.push(serde_json::json!({
+            "bufferView": next_view,
+            "componentType": 5126,
+            "count": normals.len(),
+            "type": "VEC3",
+        }));
+        buffer_views.push(serde_json::json!({
+            "buffer": 0,
+            "byteOffset": normal_offset,
+            "byteLength": normal_length,
+            "target": 34962,
+        }));
+        next_accessor += 1;
+        next_view += 1;
+    }
+    if !uvs.is_empty() {
+        attributes.insert(
+            "TEXCOORD_0".to_string(),
+            serde_json::Value::Number((next_accessor as u64).into()),
+        );
+        accessors.push(serde_json::json!({
+            "bufferView": next_view,
+            "componentType": 5126,
+            "count": uvs.len(),
+            "type": "VEC2",
+        }));
+        buffer_views.push(serde_json::json!({
+            "buffer": 0,
+            "byteOffset": uv_offset,
+            "byteLength": uv_length,
+            "target": 34962,
+        }));
+        next_accessor += 1;
+        next_view += 1;
+    }
+
+    let mut primitive = serde_json::json!({ "attributes": attributes });
+    if !triangles.is_empty() {
+        primitive["indices"] = serde_json::Value::Number((next_accessor as u64).into());
+        accessors.push(serde_json::json!({
+            "bufferView": next_view,
+            "componentType": 5125,
+            "count": triangles.len() * 3,
+            "type": "SCALAR",
+        }));
+        buffer_views.push(serde_json::json!({
+            "buffer": 0,
+            "byteOffset": index_offset,
+            "byteLength": index_length,
+            "target": 34963,
+        }));
+    }
+
+    let json = serde_json::json!({
+        "asset": { "version": "2.0", "generator": "img2mesh" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "meshes": [{ "primitives": [primitive] }],
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": [{ "byteLength": bin.len() }],
+    });
+    let mut json_bytes = serde_json::to_vec(&json).expect("GLB JSON serialization cannot fail");
+    // JSON chunk pads with spaces to a 4-byte boundary.
+    while !json_bytes.len().is_multiple_of(4) {
+        json_bytes.push(b' ');
+    }
+    // BIN chunk pads with zeros to a 4-byte boundary.
+    while !bin.len().is_multiple_of(4) {
+        bin.push(0);
+    }
+
+    let total_length = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total_length);
+    out.extend_from_slice(&0x46546C67u32.to_le_bytes()); // "glTF"
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total_length as u32).to_le_bytes());
+    out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); // "JSON"
+    out.extend_from_slice(&json_bytes);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes()); // "BIN\0"
+    out.extend_from_slice(&bin);
+    out
+}
+
+/// Export a mesh as GLB (glTF 2.0 binary).
+pub fn export_mesh_glb(mesh: &MeshGenerationResult) -> Vec<u8> {
+    export_glb_parts(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles)
+}
+
 /// Parse a GLB (glTF binary) mesh file.
 ///
 /// This is a minimal parser that extracts mesh geometry from the first mesh
@@ -1380,6 +1556,57 @@ mod tests {
     fn glb_detects_magic() {
         let glb = build_test_glb();
         assert_eq!(detect_mesh_format(&glb), Some(MeshFormat::Glb));
+    }
+
+    #[test]
+    fn glb_export_round_trips_mesh_parts() {
+        let vertices = vec![
+            [0.0f64, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [1.0, 1.0, 0.0],
+        ];
+        let normals = vec![[0.0f32, 0.0, 1.0]; 4];
+        let uvs = vec![[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        let triangles = vec![[0, 1, 2], [1, 3, 2]];
+        let glb = export_glb_parts(&vertices, &normals, &uvs, &triangles);
+        assert_eq!(detect_mesh_format(&glb), Some(MeshFormat::Glb));
+        let mesh = parse_mesh(&glb, MeshFormat::Glb).unwrap();
+        assert_eq!(mesh.vertices.len(), 4);
+        assert_eq!(mesh.triangles, triangles);
+        assert_eq!(mesh.normals.len(), 4);
+        assert!((mesh.normals[0][2] - 1.0).abs() < 1e-6);
+        assert_eq!(mesh.uvs.len(), 4);
+        assert!((mesh.uvs[3][0] - 1.0).abs() < 1e-6);
+        // Positions survive the f64 -> f32 -> f64 round trip.
+        assert!((mesh.vertices[3][0] - 1.0).abs() < 1e-6);
+        assert!((mesh.vertices[3][1] - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glb_export_round_trips_without_optional_attributes() {
+        let vertices = vec![[0.5f64, -0.25, 1.5], [2.0, 0.0, 0.0], [0.0, 3.0, 0.0]];
+        let glb = export_glb_parts(&vertices, &[], &[], &[[0, 1, 2]]);
+        let mesh = parse_mesh(&glb, MeshFormat::Glb).unwrap();
+        assert_eq!(mesh.vertices.len(), 3);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2]]);
+        assert!(mesh.normals.is_empty());
+        assert!(mesh.uvs.is_empty());
+        assert!((mesh.vertices[0][0] - 0.5).abs() < 1e-6);
+        assert!((mesh.vertices[0][1] + 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn glb_export_empty_mesh_is_valid_glb() {
+        let glb = export_glb_parts(&[], &[], &[], &[]);
+        assert_eq!(detect_mesh_format(&glb), Some(MeshFormat::Glb));
+        // Declared total length matches the actual file length.
+        let declared = u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize;
+        assert_eq!(declared, glb.len());
+        // Parses back as an empty mesh without error.
+        let mesh = parse_mesh(&glb, MeshFormat::Glb).unwrap();
+        assert!(mesh.vertices.is_empty());
+        assert!(mesh.triangles.is_empty());
     }
 
     #[test]

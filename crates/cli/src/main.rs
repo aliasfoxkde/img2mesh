@@ -5,8 +5,8 @@ use clap::{Parser, Subcommand};
 use img2mesh_core::{
     BinaryMask, ProjectManifest, RuntimeCapabilities,
     artifact_io::{
-        PointCloudFormat, detect_mesh_format, export_obj_parts, export_point_cloud_ply,
-        export_stl_parts, parse_mesh, parse_point_cloud,
+        PointCloudFormat, detect_mesh_format, export_glb_parts, export_obj_parts,
+        export_point_cloud_ply, export_stl_parts, parse_mesh, parse_point_cloud,
     },
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
@@ -80,7 +80,7 @@ enum Command {
         /// Extrusion depth in project-local units.
         #[arg(long, default_value_t = 0.1)]
         depth: f32,
-        /// Output Wavefront OBJ path.
+        /// Output mesh path; extension selects the format (obj, stl or glb).
         #[arg(long, default_value = "relief.obj")]
         output: PathBuf,
     },
@@ -178,7 +178,7 @@ enum Command {
         /// Artifact kind: point-cloud or mesh.
         #[arg(long)]
         kind: String,
-        /// Output format: ply, xyz (point-cloud); obj, stl (mesh).
+        /// Output format: ply, xyz (point-cloud); obj, stl, glb (mesh).
         #[arg(long)]
         format: String,
         /// Output path.
@@ -930,7 +930,10 @@ fn main() -> Result<()> {
                             .into_bytes()
                     }
                     "stl" => export_stl_parts(&mesh.vertices, &mesh.triangles),
-                    _ => bail!("unsupported mesh format '{format}' (expected obj or stl)"),
+                    "glb" => {
+                        export_glb_parts(&mesh.vertices, &mesh.normals, &mesh.uvs, &mesh.triangles)
+                    }
+                    _ => bail!("unsupported mesh format '{format}' (expected obj, stl or glb)"),
                 };
                 fs::write(&output, out)
                     .with_context(|| format!("could not write {}", output.display()))?;
@@ -1376,7 +1379,7 @@ fn load_point_cloud_file(path: &Path) -> Result<DensePointCloud> {
     }
 }
 
-/// Write a triangle mesh as OBJ or STL selected by the output file extension.
+/// Write a triangle mesh as OBJ, STL or GLB selected by the output file extension.
 fn write_mesh_file(mesh: &img2mesh_core::relief::TriangleMesh, path: &Path) -> Result<()> {
     let extension = path
         .extension()
@@ -1395,7 +1398,16 @@ fn write_mesh_file(mesh: &img2mesh_core::relief::TriangleMesh, path: &Path) -> R
             fs::write(path, export_stl_parts(&vertices, &mesh.triangles))
                 .with_context(|| format!("could not write {}", path.display()))
         }
-        other => bail!("unsupported output extension '.{other}' (expected obj or stl)"),
+        "glb" => {
+            let vertices: Vec<[f64; 3]> = mesh
+                .vertices
+                .iter()
+                .map(|vertex| [vertex[0] as f64, vertex[1] as f64, vertex[2] as f64])
+                .collect();
+            fs::write(path, export_glb_parts(&vertices, &[], &[], &mesh.triangles))
+                .with_context(|| format!("could not write {}", path.display()))
+        }
+        other => bail!("unsupported output extension '.{other}' (expected obj, stl or glb)"),
     }
 }
 
