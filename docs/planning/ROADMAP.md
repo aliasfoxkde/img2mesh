@@ -99,7 +99,7 @@ Outcome-based phases. Each phase is delivered in small, testable vertical slices
 
 **In progress:** Reproducible core benchmark harness implemented: CLI `bench` runs deterministic timing benchmarks (relief extrusion, GLB/PLY/splat parsing, model package validation) over checked-in fixtures with a versioned JSON report; documented in `docs/development/BENCHMARKS.md`. Inference and browser benchmarks remain planned.
 
-**Planned:** Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints.
+**In progress:** Record complete output as single-image-inferred; support category/prompt/mask/symmetry/reference hints. Provenance recording implemented in core (`build_single_image_provenance` + `GeometryOrigin`): full record from request + manifest, user-constraint hint extraction, inferred-geometry marking. Wiring into concrete adapter execution remains planned (adapters are placeholders until model runtimes land).
 
 **Exit:** deterministic relief works without AI; one AI model reliably generates full plausible objects on a documented support matrix.
 

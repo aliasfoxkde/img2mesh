@@ -61,6 +61,8 @@ Decode/orient/normalize image. Accept or create a user-correctable foreground ma
 
 Record source image ID/hash, model/version/weights hash/license, runtime/backend/precision, hardware capability, preprocessing/mask, user constraints, settings/seed, timestamp and app version. Mark inferred/synthetic surfaces. Keep input-view appearance and generated hidden geometry traceable. Sidecar provenance is required where target format cannot store it.
 
+The recording path is implemented in core: `build_single_image_provenance` assembles the full record from a `ModelExecutionRequest` and model package manifest, extracts user-constraint hints (category/prompt/mask/symmetry/reference) from request settings, and sets `geometry_origin` to `single_image_inferred` (`GeometryOrigin` distinguishes inferred, multi-view-reconstructed and deterministic-relief geometry). Concrete adapter execution that produces the recorded output remains planned.
+
 ## Evaluation
 
 Use licensed/redistributable data across categories, backgrounds and poses. Measure visible-view silhouette/reprojection agreement, geometric similarity where ground truth exists, unseen-surface plausibility, texture consistency, topology/watertightness, degenerate faces, polygon count, export round-trip, download size, inference time and peak CPU/GPU memory. Attractive turntable renders alone are insufficient.

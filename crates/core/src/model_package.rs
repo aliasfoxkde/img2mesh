@@ -438,6 +438,26 @@ pub struct ModelExecutionResult {
     pub metrics: ExecutionMetrics,
 }
 
+/// Origin of the geometry recorded in an artifact's provenance.
+///
+/// Single-image generative output synthesizes plausible unseen surfaces from
+/// learned shape priors and must be identified as inferred, never as
+/// measurement-grade reconstruction (docs/architecture/SINGLE-IMAGE-TO-3D.md).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum GeometryOrigin {
+    /// Geometry recovered from multiple views (SfM/MVS pipeline).
+    MultiViewReconstruction,
+    /// Geometry synthesized by a single-image generative model; unseen
+    /// surfaces are inferred.
+    SingleImageInferred,
+    /// Deterministic geometry derived from a mask/silhouette (relief extrusion).
+    DeterministicRelief,
+    /// Origin not recorded.
+    #[default]
+    Unspecified,
+}
+
 /// Model provenance record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ModelProvenance {
@@ -457,7 +477,7 @@ pub struct ModelProvenance {
     pub hardware: serde_json::Value,
     /// Preprocessing/mask information.
     pub preprocessing: serde_json::Value,
-    /// User constraints (category, prompt, symmetry, dimensions).
+    /// User constraints (category, prompt, mask, symmetry, reference hints).
     pub user_constraints: serde_json::Value,
     /// Settings/seed.
     pub settings: serde_json::Value,
@@ -466,6 +486,83 @@ pub struct ModelProvenance {
     pub timestamp: String,
     /// App version.
     pub app_version: String,
+    /// Origin of the recorded geometry (inferred vs reconstructed).
+    #[serde(default)]
+    pub geometry_origin: GeometryOrigin,
+}
+
+/// User-constraint hint keys extracted from request settings into provenance.
+const USER_CONSTRAINT_KEYS: [&str; 5] = ["category", "prompt", "mask", "symmetry", "reference"];
+
+/// Builds the provenance record for a single-image inference execution.
+///
+/// Records model identity, weights hash and license from the manifest, copies
+/// user-constraint hints (`category`, `prompt`, `mask`, `symmetry`,
+/// `reference`) from `request.settings` into `user_constraints`, and marks
+/// the geometry origin as [`GeometryOrigin::SingleImageInferred`] so inferred
+/// output is never confused with measurement-grade reconstruction.
+///
+/// `request.input` may be an object carrying an `image_id` string, which is
+/// recorded as `source_image_id`. `request.preprocessing` and
+/// `request.settings` are copied through; `request.seed` is recorded.
+///
+/// For a manifest that passed [`ModelPackageManifest::validate`], the record
+/// is complete. An unvalidated manifest degrades deterministically: a missing
+/// weights file yields an empty `weights_hash`, and missing licenses yield an
+/// `unspecified` license record.
+pub fn build_single_image_provenance(
+    request: &ModelExecutionRequest,
+    manifest: &ModelPackageManifest,
+    precision: &str,
+    hardware: serde_json::Value,
+    timestamp: String,
+    app_version: String,
+) -> ModelProvenance {
+    let weights_hash = manifest
+        .files
+        .iter()
+        .find(|file| file.role == "weights")
+        .map(|file| file.sha256.clone())
+        .unwrap_or_default();
+    let license = manifest.licenses.first().cloned().unwrap_or(LicenseRecord {
+        asset_type: "weights".to_string(),
+        license_id: "unspecified".to_string(),
+        license_url: String::new(),
+        attribution: String::new(),
+    });
+
+    let mut user_constraints = serde_json::Map::new();
+    if let serde_json::Value::Object(settings) = &request.settings {
+        for key in USER_CONSTRAINT_KEYS {
+            if let Some(value) = settings.get(key) {
+                user_constraints.insert((*key).to_string(), value.clone());
+            }
+        }
+    }
+
+    let source_image_id = request
+        .input
+        .get("image_id")
+        .and_then(|value| value.as_str())
+        .map(str::to_string);
+
+    ModelProvenance {
+        source_image_id,
+        model_id: request.model_id.clone(),
+        model_version: manifest.version.clone(),
+        weights_hash,
+        license,
+        provider: request.provider,
+        precision: precision.to_string(),
+        hardware,
+        preprocessing: request.preprocessing.clone(),
+        user_constraints: serde_json::Value::Object(user_constraints),
+        settings: request.settings.clone(),
+        seed: request.seed,
+        timestamp,
+        app_version,
+        geometry_origin: GeometryOrigin::SingleImageInferred,
+    }
 }
 
 /// Execution metrics.
@@ -770,5 +867,112 @@ mod tests {
         );
         // Non-strict mode tolerates the extra file.
         assert_eq!(verify_package_files(&manifest, &files, false), Ok(()));
+    }
+
+    fn sample_request() -> ModelExecutionRequest {
+        ModelExecutionRequest {
+            model_id: "triposr-fp16".to_string(),
+            input: serde_json::json!({ "image_id": "img-42" }),
+            preprocessing: serde_json::json!({ "resize": [512, 512] }),
+            provider: InferenceProvider::WebGPU,
+            seed: Some(7),
+            settings: serde_json::json!({
+                "category": "object",
+                "prompt": "a red cube",
+                "mask": { "width": 16, "height": 16 },
+                "symmetry": "bilateral",
+                "reference": "front",
+                "quality": "high",
+            }),
+            consent_remote_execution: false,
+        }
+    }
+
+    #[test]
+    fn test_build_single_image_provenance_marks_inferred() {
+        let manifest = sample_manifest();
+        let provenance = build_single_image_provenance(
+            &sample_request(),
+            &manifest,
+            "fp16",
+            serde_json::json!({ "device": "test" }),
+            "2026-12-31T00:00:00Z".to_string(),
+            "0.1.0".to_string(),
+        );
+        assert_eq!(
+            provenance.geometry_origin,
+            GeometryOrigin::SingleImageInferred
+        );
+        assert_eq!(provenance.source_image_id.as_deref(), Some("img-42"));
+        assert_eq!(provenance.model_id, "triposr-fp16");
+        assert_eq!(provenance.model_version, "1.0.0");
+        assert_eq!(provenance.weights_hash, manifest.files[0].sha256);
+        assert_eq!(provenance.license.license_id, "MIT");
+        assert_eq!(provenance.provider, InferenceProvider::WebGPU);
+        assert_eq!(provenance.precision, "fp16");
+        assert_eq!(provenance.seed, Some(7));
+        let constraints = provenance.user_constraints.as_object().expect("object");
+        for key in ["category", "prompt", "mask", "symmetry", "reference"] {
+            assert!(constraints.contains_key(key), "missing constraint {key}");
+        }
+        assert!(provenance.settings.get("quality").is_some());
+    }
+
+    #[test]
+    fn test_build_single_image_provenance_without_hints() {
+        let manifest = sample_manifest();
+        let request = ModelExecutionRequest {
+            input: serde_json::json!("raw-bytes"),
+            settings: serde_json::json!({ "quality": "high" }),
+            ..sample_request()
+        };
+        let provenance = build_single_image_provenance(
+            &request,
+            &manifest,
+            "fp32",
+            serde_json::json!({}),
+            "t".to_string(),
+            "v".to_string(),
+        );
+        assert_eq!(provenance.source_image_id, None);
+        assert_eq!(provenance.user_constraints, serde_json::json!({}));
+        assert_eq!(
+            provenance.geometry_origin,
+            GeometryOrigin::SingleImageInferred
+        );
+    }
+
+    #[test]
+    fn test_build_single_image_provenance_unvalidated_manifest_degrades() {
+        let mut manifest = sample_manifest();
+        manifest.files = vec![];
+        manifest.licenses = vec![];
+        let provenance = build_single_image_provenance(
+            &sample_request(),
+            &manifest,
+            "fp16",
+            serde_json::json!({}),
+            "t".to_string(),
+            "v".to_string(),
+        );
+        assert_eq!(provenance.weights_hash, "");
+        assert_eq!(provenance.license.license_id, "unspecified");
+    }
+
+    #[test]
+    fn test_geometry_origin_serialization_and_default() {
+        assert_eq!(GeometryOrigin::default(), GeometryOrigin::Unspecified);
+        assert_eq!(
+            serde_json::to_string(&GeometryOrigin::SingleImageInferred).unwrap(),
+            "\"single_image_inferred\""
+        );
+        assert_eq!(
+            serde_json::to_string(&GeometryOrigin::MultiViewReconstruction).unwrap(),
+            "\"multi_view_reconstruction\""
+        );
+        assert_eq!(
+            serde_json::from_str::<GeometryOrigin>("\"deterministic_relief\"").unwrap(),
+            GeometryOrigin::DeterministicRelief
+        );
     }
 }
