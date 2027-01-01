@@ -35,3 +35,5 @@
 .result-card h3{margin:0;font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)}
 .result-card .button{align-self:flex-start}
 .recon-status{margin-top:12px;padding:10px 14px;border-radius:10px;background:var(--panel-2);border:1px solid var(--line);color:var(--soft);font-size:13px}
+.local-pill.offline{color:#f2c069;border-color:#6b5326}
+.local-pill.offline i{background:#f2c069}

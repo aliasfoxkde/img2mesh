@@ -223,6 +223,14 @@ fn render_relief_preview(mesh: &TriangleMesh, yaw_degrees: f64) -> Result<(), St
 #[cfg(target_arch = "wasm32")]
 fn main() {
     console_error_panic_hook::set_once();
+    // Offline app shell: the service worker caches the hashed wasm/js/css
+    // assets so a reload without network still opens the local toolkit.
+    if let Some(window) = web_sys::window() {
+        let container = window.navigator().service_worker();
+        let handler = wasm_bindgen::closure::Closure::<dyn FnMut(JsValue)>::new(|_| {});
+        let _ = container.register("sw.js").catch(&handler);
+        handler.forget();
+    }
     leptos::mount::mount_to_body(App);
 }
 
@@ -417,6 +425,26 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         signal(None::<img2mesh_core::reconstruction::MeshGenerationResult>);
     // Status line for reconstruction artifact exports (OBJ/PLY downloads).
     let (export_status, set_export_status) = signal(None::<String>);
+    // Network connectivity: the app is local-first, so offline only changes
+    // the indicator, never the available processing.
+    let (network_online, set_network_online) = signal(true);
+    if let Some(window) = web_sys::window() {
+        set_network_online.set(window.navigator().on_line());
+        let online_cb = wasm_bindgen::closure::Closure::<dyn Fn(Event)>::new({
+            let set = set_network_online.clone();
+            move |_| set.set(true)
+        });
+        let _ =
+            window.add_event_listener_with_callback("online", online_cb.as_ref().unchecked_ref());
+        online_cb.forget();
+        let offline_cb = wasm_bindgen::closure::Closure::<dyn Fn(Event)>::new({
+            let set = set_network_online.clone();
+            move |_| set.set(false)
+        });
+        let _ =
+            window.add_event_listener_with_callback("offline", offline_cb.as_ref().unchecked_ref());
+        offline_cb.forget();
+    }
     let (current_project_id, set_current_project_id) = signal(None::<String>);
     let (decoded_names, set_decoded_names) = signal(Vec::<String>::new());
     let (reconstruction_running, set_reconstruction_running) = signal(false);
@@ -1630,7 +1658,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         <section class="studio-shell">
             <div class="studio-header">
                 <div><div class="eyebrow">"WORKSPACE / LOCAL PROJECT"</div><h1>"3D Studio"</h1><p>"Set up a project, add capture images or try deterministic silhouette relief."</p></div>
-                <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill"><i></i>"LOCAL SESSION"</span></div>
+                <div class="studio-header-actions"><button class="button button-secondary" on:click=move |_| set_page.set(Page::Docs)>"Help & docs"</button><span class="local-pill" class:offline=move || !network_online.get()><i></i>{move || if network_online.get() { "LOCAL SESSION".to_string() } else { "OFFLINE · LOCAL SESSION".to_string() }}</span></div>
             </div>
             <div class="studio-layout" class:panels-open=move || panels_open.get()>
                 <aside class="studio-sidebar">
