@@ -718,12 +718,18 @@ impl ThreeJsViewer {
         Ok(())
     }
 
-    /// Load a point cloud from raw bytes, detecting PLY vs XYZ from the content.
+    /// Load a point cloud from raw bytes, detecting PLY, LAS or XYZ from the content.
     pub fn load_point_cloud_bytes(
         &mut self,
         data: &[u8],
         _display_name: &str,
     ) -> Result<(), String> {
+        if data.starts_with(b"LASF") {
+            let cloud = img2mesh_core::las::parse_las(data)
+                .map_err(|e| format!("Failed to parse LAS: {e}"))?;
+            let dense = cloud.to_dense_point_cloud();
+            return self.load_point_cloud_data(&dense.positions, &dense.colors);
+        }
         let format = if data.starts_with(b"ply") {
             img2mesh_core::artifact_io::PointCloudFormat::Ply
         } else {

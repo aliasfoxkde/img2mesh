@@ -198,6 +198,18 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Parse and validate an uncompressed LAS point cloud (ASPRS LAS 1.0–1.4).
+    #[command(after_help = "Examples:\n  \
+            img2mesh las-info survey.las\n  \
+            img2mesh las-info survey.las --json")]
+    LasInfo {
+        /// Input LAS file path.
+        #[arg(value_name = "FILE")]
+        file: PathBuf,
+        /// Print the report as JSON on stdout instead of a human summary.
+        #[arg(long)]
+        json: bool,
+    },
     /// Validate a CRS definition.
     #[command(after_help = "Examples:\n  \
             img2mesh validate-crs --name \"WGS 84\" --epsg 4326 --crs-type geographic")]
@@ -970,6 +982,64 @@ fn main() -> Result<()> {
                 bail!(
                     "splat validation failed with {} error(s)",
                     report.errors.len()
+                );
+            }
+        }
+        Command::LasInfo { file, json } => {
+            let data =
+                fs::read(&file).with_context(|| format!("could not read {}", file.display()))?;
+            let cloud = img2mesh_core::las::parse_las(&data)
+                .map_err(|error| anyhow::anyhow!("LAS parse failed: {error}"))?;
+            let validation = img2mesh_core::las::validate_las(&cloud);
+            let h = &cloud.header;
+            if json {
+                let report = serde_json::json!({
+                    "version": format!("{}.{}", h.version_major, h.version_minor),
+                    "system_identifier": h.system_identifier,
+                    "generating_software": h.generating_software,
+                    "point_format": h.point_data_record_format,
+                    "point_count": cloud.points.len(),
+                    "scale": [h.scale_x, h.scale_y, h.scale_z],
+                    "offset": [h.offset_x, h.offset_y, h.offset_z],
+                    "crs_wkt": cloud.crs_wkt,
+                    "valid": validation.valid,
+                    "issues": validation.issues,
+                    "withheld_points": validation.withheld_points,
+                    "bounding_box": validation.bounding_box,
+                });
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!("LAS {}.{}", h.version_major, h.version_minor);
+                println!("  System: {}", h.system_identifier);
+                println!("  Software: {}", h.generating_software);
+                println!("  Point format: {}", h.point_data_record_format);
+                println!("  Points: {}", cloud.points.len());
+                println!(
+                    "  Scale: {:.6} {:.6} {:.6}",
+                    h.scale_x, h.scale_y, h.scale_z
+                );
+                println!(
+                    "  Offset: {:.3} {:.3} {:.3}",
+                    h.offset_x, h.offset_y, h.offset_z
+                );
+                if let Some(wkt) = &cloud.crs_wkt {
+                    println!("  CRS: {wkt}");
+                }
+                if let Some(bb) = validation.bounding_box {
+                    println!(
+                        "  Bounds: [{:.3}, {:.3}, {:.3}] – [{:.3}, {:.3}, {:.3}]",
+                        bb[0], bb[1], bb[2], bb[3], bb[4], bb[5]
+                    );
+                }
+                println!("  Valid: {}", validation.valid);
+                for issue in &validation.issues {
+                    eprintln!("  issue: {issue}");
+                }
+            }
+            if !validation.valid {
+                bail!(
+                    "LAS validation failed with {} issue(s)",
+                    validation.issues.len()
                 );
             }
         }
