@@ -31,7 +31,7 @@ jobs:
       - name: Build CSR application
         working-directory: crates/web
         run: trunk build --release --public-url /img2mesh/
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: crates/web/dist
 
