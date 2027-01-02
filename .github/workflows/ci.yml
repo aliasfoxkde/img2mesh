@@ -36,7 +36,7 @@ jobs:
       - name: Native binary build
         run: cargo build --workspace --exclude img2mesh-web
       - name: Upload resolved Cargo lockfile
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: img2mesh-cargo-lock
           path: Cargo.lock
