@@ -26,6 +26,21 @@ struct ReliefDownload {
     triangles: usize,
 }
 
+/// Parse the GCP observations textarea into core observations.
+fn parse_georef_gcps(json: &str) -> Result<Vec<img2mesh_core::geospatial::GcpObservation>, String> {
+    let observations: Vec<img2mesh_core::geospatial::GcpObservation> =
+        serde_json::from_str(json).map_err(|e| format!("Invalid GCP JSON: {e}"))?;
+    if observations.is_empty() {
+        return Err("GCP observation set is empty".to_string());
+    }
+    for (index, observation) in observations.iter().enumerate() {
+        if observation.gcp_id.trim().is_empty() {
+            return Err(format!("GCP #{index} has an empty id"));
+        }
+    }
+    Ok(observations)
+}
+
 /// Trigger a browser download of `bytes` as `file_name` via a temporary
 /// object URL. Returns an error message suitable for a status line.
 fn download_bytes(file_name: &str, bytes: &[u8]) -> Result<(), String> {
@@ -442,6 +457,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
         signal(None::<img2mesh_core::reconstruction::MeshGenerationResult>);
     // Status line for reconstruction artifact exports (OBJ/PLY downloads).
     let (export_status, set_export_status) = signal(None::<String>);
+    // Georeference panel state: GCP observations JSON, transform type,
+    // fitted transform and status line.
+    let (georef_gcps_json, set_georef_gcps_json) = signal(String::new());
+    let (georef_transform_type, set_georef_transform_type) = signal("affine".to_string());
+    // Optional target EPSG code: GCP target positions are converted from
+    // WGS84 (4326) to the target CRS (e.g. 3857) before fitting.
+    let (georef_target_epsg, set_georef_target_epsg) = signal(String::new());
+    let (georef_fitted, set_georef_fitted) =
+        signal(None::<img2mesh_core::geospatial::GeoreferencingTransform>);
+    let (georef_status, set_georef_status) = signal(None::<String>);
     // Network connectivity: the app is local-first, so offline only changes
     // the indicator, never the available processing.
     let (network_online, set_network_online) = signal(true);
@@ -1373,6 +1398,148 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             Err(e) => set_export_status.set(Some(format!("Splat export failed: {e}"))),
         }
     };
+    // Fit a transform from the GCP observations and report residuals.
+    let on_georef_fit = move |_| {
+        let json = georef_gcps_json.get();
+        let observations = match parse_georef_gcps(&json) {
+            Ok(observations) => observations,
+            Err(e) => {
+                set_georef_status.set(Some(format!("Fit failed: {e}")));
+                return;
+            }
+        };
+        let transform_type = match georef_transform_type.get().as_str() {
+            "helmert" => img2mesh_core::geospatial::TransformType::Helmert,
+            _ => img2mesh_core::geospatial::TransformType::Affine,
+        };
+        // Optional target EPSG: convert GCP target positions from WGS84
+        // (4326) into the target CRS before fitting.
+        let target_epsg = georef_target_epsg.get().trim().parse::<u32>().ok();
+        let target_crs = match target_epsg {
+            Some(4326) | None => img2mesh_core::geospatial::CoordinateReferenceSystem {
+                epsg_code: target_epsg,
+                name: "Target frame".to_string(),
+                crs_type: img2mesh_core::geospatial::CrsType::Geographic,
+                wkt: None,
+                proj_string: None,
+            },
+            Some(code) => img2mesh_core::geospatial::CoordinateReferenceSystem {
+                epsg_code: Some(code),
+                name: format!("EPSG:{code}"),
+                crs_type: img2mesh_core::geospatial::CrsType::Projected,
+                wkt: None,
+                proj_string: None,
+            },
+        };
+        let wgs84 = img2mesh_core::geospatial::CoordinateReferenceSystem {
+            epsg_code: Some(4326),
+            name: "WGS 84".to_string(),
+            crs_type: img2mesh_core::geospatial::CrsType::Geographic,
+            wkt: None,
+            proj_string: None,
+        };
+        let observations = if target_crs.epsg_code.is_some() && target_crs.epsg_code != Some(4326) {
+            match observations
+                .iter()
+                .map(|observation| {
+                    let converted = img2mesh_core::geospatial::convert_crs_point(
+                        observation.target_position,
+                        &wgs84,
+                        &target_crs,
+                    )?;
+                    Ok(img2mesh_core::geospatial::GcpObservation {
+                        target_position: converted,
+                        ..observation.clone()
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()
+            {
+                Ok(converted) => converted,
+                Err(e) => {
+                    set_georef_status.set(Some(format!("CRS conversion failed: {e}")));
+                    return;
+                }
+            }
+        } else {
+            observations
+        };
+        let parameters = match img2mesh_core::geospatial::fit_transform_parameters_weighted(
+            &observations,
+            transform_type,
+        ) {
+            Ok(parameters) => parameters,
+            Err(e) => {
+                set_georef_status.set(Some(format!("Fit failed: {e}")));
+                return;
+            }
+        };
+        let transform = img2mesh_core::geospatial::GeoreferencingTransform {
+            source_crs: img2mesh_core::geospatial::CoordinateReferenceSystem {
+                epsg_code: None,
+                name: "Reconstruction frame".to_string(),
+                crs_type: img2mesh_core::geospatial::CrsType::Local,
+                wkt: None,
+                proj_string: None,
+            },
+            target_crs,
+            transform_type,
+            parameters,
+            residual_error_m: None,
+        };
+        match img2mesh_core::geospatial::compute_gcp_residuals(&transform, &observations) {
+            Ok(report) => {
+                set_georef_status.set(Some(format!(
+                    "Fitted {} transform over {} GCPs: RMS {:.4}, max {:.4}",
+                    georef_transform_type.get(),
+                    report.point_count,
+                    report.rms,
+                    report.max
+                )));
+                set_georef_fitted.set(Some(transform));
+            }
+            Err(e) => set_georef_status.set(Some(format!("Residual computation failed: {e}"))),
+        }
+    };
+    // Apply the fitted transform to the reconstruction point cloud.
+    let on_georef_apply = move |_| {
+        let transform = match georef_fitted.get() {
+            Some(transform) => transform,
+            None => {
+                set_georef_status.set(Some("Fit a transform first".to_string()));
+                return;
+            }
+        };
+        let cloud = match reconstruction_point_cloud.get() {
+            Some(cloud) => cloud,
+            None => {
+                set_georef_status.set(Some("Run reconstruction first".to_string()));
+                return;
+            }
+        };
+        match img2mesh_core::geospatial::transform_point_cloud(&transform, &cloud) {
+            Ok(georeferenced) => {
+                set_reconstruction_point_cloud.set(Some(georeferenced.clone()));
+                VIEWER_HANDLE.with(|h| {
+                    if let Some(viewer) = h.borrow_mut().as_mut() {
+                        match viewer
+                            .load_point_cloud_data(&georeferenced.positions, &georeferenced.colors)
+                        {
+                            Ok(()) => set_viewer_status
+                                .set("Georeferenced point cloud loaded.".to_string()),
+                            Err(e) => set_viewer_status
+                                .set(format!("Failed to load georeferenced cloud: {e}")),
+                        }
+                    }
+                });
+                set_georef_status.set(Some(format!(
+                    "Applied {} transform to {} points",
+                    georef_transform_type.get(),
+                    georeferenced.positions.len()
+                )));
+            }
+            Err(e) => set_georef_status.set(Some(format!("Transform failed: {e}"))),
+        }
+    };
     let on_reset_camera = move |_| {
         VIEWER_HANDLE.with(|h| {
             if let Some(viewer) = h.borrow_mut().as_mut() {
@@ -2151,13 +2318,40 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 })}
                                 <div class="georeference-panel">
                                     <h3>"Georeference"</h3>
-                                    <p>"Apply a coordinate transform to the reconstructed point cloud or mesh. Requires ground control points or a known transform matrix."</p>
+                                    <p>"Fit a coordinate transform from ground control points and apply it to the reconstructed point cloud. Paste GCP observations as JSON: each entry needs `gcp_id`, `source_position` (reconstruction frame) and `target_position` (surveyed frame); `accuracy_m` is optional and weights the fit."</p>
                                     <div class="georef-controls">
-                                        <label class="field-label" for="georef-crs">"Target CRS (EPSG code)"</label>
-                                        <input id="georef-crs" class="text-field" type="number" placeholder="3857" />
-                                        <button class="button button-secondary" disabled=true>"Apply transform (CLI only)"</button>
+                                        <label class="field-label" for="georef-gcps">"GCP observations (JSON)"</label>
+                                        <textarea
+                                            id="georef-gcps"
+                                            class="text-field"
+                                            rows="6"
+                                            placeholder="[{\"gcp_id\": \"g1\", \"source_position\": [0, 0, 0], \"target_position\": [500000, 4420000, 12]}]"
+                                            on:input=move |ev| set_georef_gcps_json.set(event_target_value(&ev))
+                                        ></textarea>
+                                        <label class="field-label" for="georef-epsg">"Target EPSG (optional, e.g. 3857)"</label>
+                                        <input
+                                            id="georef-epsg"
+                                            class="text-field"
+                                            type="number"
+                                            placeholder="3857"
+                                            on:input=move |ev| set_georef_target_epsg.set(event_target_value(&ev))
+                                        />
+                                        <label class="field-label" for="georef-type">"Transform type"</label>
+                                        <select
+                                            id="georef-type"
+                                            class="text-field"
+                                            on:change=move |ev| set_georef_transform_type.set(event_target_value(&ev))
+                                        >
+                                            <option value="affine">"Affine (3×4 matrix)"</option>
+                                            <option value="helmert">"Helmert (7-parameter)"</option>
+                                        </select>
+                                        <button class="button button-secondary" on:click=on_georef_fit>"Fit transform"</button>
+                                        <button class="button button-primary" on:click=on_georef_apply>"Apply to point cloud"</button>
                                     </div>
-                                    <small>"Georeferencing is available through the CLI: `img2mesh georeference` and `img2mesh fit-transform`. Browser support requires GCP input UI and transform application."</small>
+                                    {georef_status.get().map(|status| view! {
+                                        <div class="recon-status" aria-live="polite">{status}</div>
+                                    })}
+                                    <small>"The CLI offers the same workflow: `img2mesh georeference` and `img2mesh fit-transform`. CRS conversion (e.g. EPSG:4326 → 3857) is available in the CLI; the browser panel fits transforms between the reconstruction frame and your surveyed coordinates."</small>
                                 </div>
                             </div>
                         }.into_any()
