@@ -284,7 +284,7 @@ fn export_artifact_rejects_unknown_kind_and_format() {
             "--input",
             "cloud.json",
             "--kind",
-            "splat",
+            "invalid-kind",
             "--format",
             "ply",
             "--output",

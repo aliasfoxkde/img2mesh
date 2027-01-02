@@ -100,12 +100,24 @@ fn load_model_bytes(
         return viewer.load_mesh_bytes(data, name, mtl);
     }
     if name.to_ascii_lowercase().ends_with(".splat") {
-        return viewer.load_splat_bytes(data, name);
+        let (rendered, culled) = viewer.load_splat_bytes(data, name)?;
+        if culled > 0 {
+            web_sys::console::log_1(
+                &format!("Splat loader: rendered {rendered}, culled {culled}").into(),
+            );
+        }
+        return Ok(());
     }
     if data.starts_with(b"ply") {
         let head = &data[..data.len().min(4096)];
         if String::from_utf8_lossy(head).contains("f_dc_0") {
-            return viewer.load_splat_bytes(data, name);
+            let (rendered, culled) = viewer.load_splat_bytes(data, name)?;
+            if culled > 0 {
+                web_sys::console::log_1(
+                    &format!("Splat loader: rendered {rendered}, culled {culled}").into(),
+                );
+            }
+            return Ok(());
         }
         return viewer.load_point_cloud_bytes(data, name);
     }
@@ -1322,6 +1334,45 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
             Err(e) => set_export_status.set(Some(format!("Point cloud export failed: {e}"))),
         }
     };
+    let on_export_splat = move |_| {
+        let Some(cloud) = reconstruction_point_cloud.get() else {
+            set_export_status.set(Some("No dense point cloud to export yet".to_string()));
+            return;
+        };
+        // Convert dense point cloud to splat cloud with uniform scale.
+        let splat_cloud = img2mesh_core::gaussian_splat::GaussianSplatCloud {
+            splats: cloud
+                .positions
+                .iter()
+                .enumerate()
+                .map(|(i, pos)| img2mesh_core::gaussian_splat::GaussianSplat {
+                    position: [pos[0] as f32, pos[1] as f32, pos[2] as f32],
+                    scale: [0.01, 0.01, 0.01],
+                    rotation: [1.0, 0.0, 0.0, 0.0],
+                    color: cloud
+                        .colors
+                        .get(i)
+                        .map(|c| [c[0], c[1], c[2]])
+                        .unwrap_or([0.8, 0.8, 0.8]),
+                    opacity: 1.0,
+                })
+                .collect(),
+            coordinate_frame: cloud.coordinate_frame.clone(),
+            bounding_box: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let splat_data = img2mesh_core::gaussian_splat::export_splat_bytes(&splat_cloud);
+        let file_name = format!(
+            "{}-splat.splat",
+            sanitize_file_name(Some(&project_name.get())).unwrap_or_else(|| "img2mesh".into())
+        );
+        match download_bytes(&file_name, &splat_data) {
+            Ok(()) => set_export_status.set(Some(format!(
+                "Exported {} splats as {file_name}",
+                splat_cloud.splats.len()
+            ))),
+            Err(e) => set_export_status.set(Some(format!("Splat export failed: {e}"))),
+        }
+    };
     let on_reset_camera = move |_| {
         VIEWER_HANDLE.with(|h| {
             if let Some(viewer) = h.borrow_mut().as_mut() {
@@ -2083,6 +2134,7 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                         <h3>"Dense Cloud"</h3>
                                         <div>{move || format!("{} points", reconstruction_point_cloud.get().map(|c| c.positions.len()).unwrap_or(0))}</div>
                                         <button class="button button-secondary" on:click=on_export_point_cloud>"Download PLY"</button>
+                                        <button class="button button-secondary" on:click=on_export_splat>"Download .splat"</button>
                                     </div>
                                     <div class="result-card">
                                         <h3>"Mesh"</h3>
@@ -2097,6 +2149,16 @@ fn Studio(set_page: WriteSignal<Page>) -> impl IntoView {
                                 {move || export_status.get().map(|status| view! {
                                     <div class="recon-status" aria-live="polite">{status}</div>
                                 })}
+                                <div class="georeference-panel">
+                                    <h3>"Georeference"</h3>
+                                    <p>"Apply a coordinate transform to the reconstructed point cloud or mesh. Requires ground control points or a known transform matrix."</p>
+                                    <div class="georef-controls">
+                                        <label class="field-label" for="georef-crs">"Target CRS (EPSG code)"</label>
+                                        <input id="georef-crs" class="text-field" type="number" placeholder="3857" />
+                                        <button class="button button-secondary" disabled=true>"Apply transform (CLI only)"</button>
+                                    </div>
+                                    <small>"Georeferencing is available through the CLI: `img2mesh georeference` and `img2mesh fit-transform`. Browser support requires GCP input UI and transform application."</small>
+                                </div>
                             </div>
                         }.into_any()
                     } else {

@@ -603,6 +603,86 @@ fn srgb_to_linear(c: f32) -> f32 {
     }
 }
 
+/// Convert linear color to sRGB space.
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.0031308 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+/// Export a splat cloud as ASCII PLY in the 3DGS convention.
+///
+/// Opacity is stored as the inverse sigmoid (logit) and scale as its natural
+/// logarithm, matching what [`parse_ply_splats`] expects on re-import. Colors
+/// are written as `f_dc_*` spherical-harmonic DC components.
+pub fn export_splat_ply(cloud: &GaussianSplatCloud) -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str("ply\nformat ascii 1.0\n");
+    out.push_str(&format!("element vertex {}\n", cloud.splats.len()));
+    out.push_str("property float x\nproperty float y\nproperty float z\n");
+    out.push_str("property float f_dc_0\nproperty float f_dc_1\nproperty float f_dc_2\n");
+    out.push_str("property float opacity\n");
+    out.push_str(
+        "property float rot_0\nproperty float rot_1\nproperty float rot_2\nproperty float rot_3\n",
+    );
+    out.push_str("property float scale_0\nproperty float scale_1\nproperty float scale_2\n");
+    out.push_str("end_header\n");
+    for splat in &cloud.splats {
+        out.push_str(&format!(
+            "{} {} {} {} {} {} {} {} {} {} {} {} {} {}\n",
+            splat.position[0],
+            splat.position[1],
+            splat.position[2],
+            splat.color[0],
+            splat.color[1],
+            splat.color[2],
+            sigmoid_inv(splat.opacity),
+            splat.rotation[0],
+            splat.rotation[1],
+            splat.rotation[2],
+            splat.rotation[3],
+            splat.scale[0].ln(),
+            splat.scale[1].ln(),
+            splat.scale[2].ln(),
+        ));
+    }
+    out.into_bytes()
+}
+
+/// Export a splat cloud as `.splat` binary (32-byte little-endian records).
+///
+/// Record layout: position (3×f32), linear scale (3×f32), sRGB color
+/// (3×u8), opacity (u8), rotation quaternion (4×i8, `(v*128)+128`).
+pub fn export_splat_bytes(cloud: &GaussianSplatCloud) -> Vec<u8> {
+    let mut out = Vec::with_capacity(cloud.splats.len() * 32);
+    for splat in &cloud.splats {
+        for v in splat.position {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for v in splat.scale {
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        for c in splat.color {
+            let s = linear_to_srgb(c).clamp(0.0, 1.0);
+            out.push((s * 255.0).round() as u8);
+        }
+        out.push((splat.opacity.clamp(0.0, 1.0) * 255.0).round() as u8);
+        for v in splat.rotation {
+            let q = (v * 128.0).round().clamp(-128.0, 127.0) as i8;
+            out.push(q as u8);
+        }
+    }
+    out
+}
+
+/// Inverse sigmoid (logit): maps opacity (0, 1) to the raw PLY value.
+fn sigmoid_inv(p: f32) -> f32 {
+    let p = p.clamp(1e-6, 1.0 - 1e-6);
+    (p / (1.0 - p)).ln()
+}
+
 /// Detect the Gaussian splat format from raw bytes.
 ///
 /// Returns `Some(GaussianSplatFormat::Ply)` if the data starts with a PLY header,
@@ -910,5 +990,71 @@ mod tests {
         splat_data.extend_from_slice(&[255, 128, 128, 128]);
         let cloud = parse_splat_data(&splat_data).expect(".splat should parse");
         assert_eq!(cloud.splats.len(), 1);
+    }
+
+    #[test]
+    fn test_export_splat_ply_round_trip() {
+        let cloud = GaussianSplatCloud {
+            splats: vec![
+                GaussianSplat {
+                    position: [1.0, 2.0, 3.0],
+                    scale: [0.5, 0.6, 0.7],
+                    rotation: [1.0, 0.0, 0.0, 0.0],
+                    color: [0.8, 0.2, 0.4],
+                    opacity: 0.9,
+                },
+                GaussianSplat {
+                    position: [4.0, 5.0, 6.0],
+                    scale: [0.1, 0.2, 0.3],
+                    rotation: [0.707, 0.0, 0.707, 0.0],
+                    color: [0.1, 0.9, 0.5],
+                    opacity: 0.5,
+                },
+            ],
+            coordinate_frame: "world".to_string(),
+            bounding_box: [1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+        };
+        let data = export_splat_ply(&cloud);
+        let parsed = parse_ply_splats(&data).expect("exported PLY should re-parse");
+        assert_eq!(parsed.splats.len(), 2);
+        for (a, b) in cloud.splats.iter().zip(parsed.splats.iter()) {
+            assert!((a.position[0] - b.position[0]).abs() < 1e-5);
+            assert!((a.position[1] - b.position[1]).abs() < 1e-5);
+            assert!((a.position[2] - b.position[2]).abs() < 1e-5);
+            assert!((a.scale[0] - b.scale[0]).abs() < 1e-5);
+            assert!((a.scale[1] - b.scale[1]).abs() < 1e-5);
+            assert!((a.scale[2] - b.scale[2]).abs() < 1e-5);
+            assert!((a.color[0] - b.color[0]).abs() < 1e-5);
+            assert!((a.color[1] - b.color[1]).abs() < 1e-5);
+            assert!((a.color[2] - b.color[2]).abs() < 1e-5);
+            assert!((a.opacity - b.opacity).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn test_export_splat_bytes_round_trip() {
+        let cloud = GaussianSplatCloud {
+            splats: vec![GaussianSplat {
+                position: [1.5, -2.5, 3.5],
+                scale: [0.25, 0.5, 0.75],
+                rotation: [1.0, 0.0, 0.0, 0.0],
+                color: [0.5, 0.5, 0.5],
+                opacity: 0.8,
+            }],
+            coordinate_frame: "world".to_string(),
+            bounding_box: [1.5, -2.5, 3.5, 1.5, -2.5, 3.5],
+        };
+        let data = export_splat_bytes(&cloud);
+        assert_eq!(data.len(), 32);
+        let parsed = parse_splat_bytes(&data).expect("exported .splat should re-parse");
+        assert_eq!(parsed.splats.len(), 1);
+        let s = &parsed.splats[0];
+        assert!((s.position[0] - 1.5).abs() < 1e-5);
+        assert!((s.position[1] + 2.5).abs() < 1e-5);
+        assert!((s.position[2] - 3.5).abs() < 1e-5);
+        assert!((s.scale[0] - 0.25).abs() < 1e-5);
+        assert!((s.opacity - 0.8).abs() < 0.01);
+        // Linear 0.5 -> sRGB ~0.735 -> byte ~187 -> back to linear ~0.497.
+        assert!((s.color[0] - 0.5).abs() < 0.01);
     }
 }

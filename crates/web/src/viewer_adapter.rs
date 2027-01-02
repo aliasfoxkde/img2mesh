@@ -815,7 +815,13 @@ impl ThreeJsViewer {
     ///
     /// Supports PLY (ASCII) and `.splat` (32-byte LE records) formats,
     /// detected automatically from the content.
-    pub fn load_splat_bytes(&mut self, data: &[u8], display_name: &str) -> Result<(), String> {
+    ///
+    /// Returns the number of splats rendered and the number culled.
+    pub fn load_splat_bytes(
+        &mut self,
+        data: &[u8],
+        display_name: &str,
+    ) -> Result<(usize, usize), String> {
         let cloud = img2mesh_core::gaussian_splat::parse_splat_data(data)
             .map_err(|e| format!("Failed to parse splats: {e}"))?;
         self.load_splat_cloud(&cloud, display_name)
@@ -828,19 +834,30 @@ impl ThreeJsViewer {
     /// This is a point-sprite approximation of 3DGS: it does not project
     /// oriented ellipses or depth-sort splats. Full sorted 3DGS rendering
     /// remains a documented limitation.
+    ///
+    /// # Culling and diagnostics
+    ///
+    /// Splats with opacity below 0.01 are culled. The method returns the
+    /// number of splats rendered and the number culled.
     pub fn load_splat_cloud(
         &mut self,
         cloud: &img2mesh_core::gaussian_splat::GaussianSplatCloud,
         display_name: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(usize, usize), String> {
         self.clear_current_asset();
 
-        let count = cloud.splats.len();
-        let mut positions = Vec::with_capacity(count * 3);
-        let mut scales = Vec::with_capacity(count * 3);
-        let mut colors = Vec::with_capacity(count * 3);
-        let mut opacities = Vec::with_capacity(count);
+        let total_count = cloud.splats.len();
+        let mut positions = Vec::with_capacity(total_count * 3);
+        let mut scales = Vec::with_capacity(total_count * 3);
+        let mut colors = Vec::with_capacity(total_count * 3);
+        let mut opacities = Vec::with_capacity(total_count);
+        let mut culled = 0usize;
         for s in &cloud.splats {
+            // Cull nearly-transparent splats.
+            if s.opacity < 0.01 {
+                culled += 1;
+                continue;
+            }
             positions.push(s.position[0]);
             positions.push(s.position[1]);
             positions.push(s.position[2]);
@@ -848,6 +865,7 @@ impl ThreeJsViewer {
             colors.extend_from_slice(&s.color);
             opacities.push(s.opacity);
         }
+        let count = positions.len() / 3;
 
         let geometry = Self::call_constructor(&self.three, "BufferGeometry")?;
         let pos_attr = Self::call_constructor_with_args(
@@ -931,7 +949,7 @@ impl ThreeJsViewer {
 
         Self::call_method_void(&self.scene, "add", &[points.clone().into()])?;
         self.current_asset = Some(points);
-        Ok(())
+        Ok((count, culled))
     }
 
     // ---------------------------------------------------------------------

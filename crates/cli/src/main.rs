@@ -12,7 +12,9 @@ use img2mesh_core::{
     capture_qa::analyze_captures,
     dense_reconstruction::{estimate_depth, run_dense_reconstruction},
     extrude_binary_mask,
-    gaussian_splat::{parse_splat_data, validate_splat_cloud},
+    gaussian_splat::{
+        export_splat_bytes, export_splat_ply, parse_splat_data, validate_splat_cloud,
+    },
     geospatial::{
         CoordinateReferenceSystem, CrsType, GcpObservation, GeoreferencingTransform, TransformType,
         compute_gcp_residuals, fit_transform_parameters, fit_transform_parameters_weighted,
@@ -981,7 +983,25 @@ fn main() -> Result<()> {
                     output.display()
                 );
             }
-            _ => bail!("unknown artifact kind '{kind}' (expected point-cloud or mesh)"),
+            "splat" => {
+                let data = fs::read(&input)
+                    .with_context(|| format!("could not read {}", input.display()))?;
+                let cloud = parse_splat_data(&data)
+                    .map_err(|error| anyhow::anyhow!("splat parse failed: {error}"))?;
+                let out = match format.as_str() {
+                    "ply" => export_splat_ply(&cloud),
+                    "splat" => export_splat_bytes(&cloud),
+                    _ => bail!("unsupported splat format '{format}' (expected ply or splat)"),
+                };
+                fs::write(&output, out)
+                    .with_context(|| format!("could not write {}", output.display()))?;
+                println!(
+                    "Exported {} splats as {format} to {}",
+                    cloud.splats.len(),
+                    output.display()
+                );
+            }
+            _ => bail!("unknown artifact kind '{kind}' (expected point-cloud, mesh or splat)"),
         },
         Command::ValidateSplat { file, json } => {
             let data =
